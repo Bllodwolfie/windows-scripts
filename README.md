@@ -86,13 +86,40 @@ Defaults live in `ScriptSuite/DefaultConfigs/*.json` and copy to `%LOCALAPPDATA%
 - `TempCleanup` → `TargetFolders: ["%TEMP%"]`, `CutoffDays: 7`, `IgnoreFolders: []`
 
 > [!NOTE]
-> **Multi-Root Cleanup Scanning:** `EmptyFolderCleanup`, `TempCleanup`, `ScreenshotsCleanup`, and `DownloadsCleanup` support scanning multiple root folders (`TargetFolders` or `SourceDirs` with backward-compatible single-folder fallback), automatically de-duplicating identical or overlapping nested roots and gracefully skipping inaccessible folders. `EmptyFolderCleanup` also uses a single bottom-up scan, skips reparse points (junctions, symlinks, OneDrive placeholders), and protects standard build and project folders (`.git`, `.svn`, `.hg`, `node_modules`, `vendor`, `.venv`, `venv`, `__pycache__`, `.cargo`, `target`, `bin`, `obj`, `.vs`, `build`, `dist`, `packages`, `.nuget`) by default unless opted out via `UseDefaultIgnoreNames: false`.
+> **Multi-Root Cleanup Scanning:** `EmptyFolderCleanup`, `TempCleanup`, `ScreenshotsCleanup`, and `DownloadsCleanup` support scanning multiple root folders (`TargetFolders` or `SourceDirs` with backward-compatible single-folder fallback) and gracefully skip inaccessible folders. Recursive scripts (`EmptyFolderCleanup`, `TempCleanup`) automatically deduplicate identical and overlapping nested roots; non-recursive scripts (`DownloadsCleanup`, `ScreenshotsCleanup`) deduplicate identical folders and scan every explicitly listed folder (including nested subfolders). `EmptyFolderCleanup` also uses a single bottom-up scan, skips reparse points (junctions, symlinks, OneDrive placeholders), and protects standard build and project folders (`.git`, `.svn`, `.hg`, `node_modules`, `vendor`, `.venv`, `venv`, `__pycache__`, `.cargo`, `target`, `bin`, `obj`, `.vs`, `build`, `dist`, `packages`, `.nuget`) by default unless opted out via `UseDefaultIgnoreNames: false`.
 
 Each script supports dry-run preview where `supportsDryRun: true` in its manifest (7 of 9; `SoftwareInventory` and `SystemHealthReport` are reports, not previews).
 
 *Sample `System Health Report` output (Catppuccin Mocha with built-in Mocha/Latte toggle, 1920×1080) — see `assets/preview.png`:*
 
 ![Sample System Health Report](assets/preview.png)
+
+## Script CLI parameters
+
+Every script accepts `-ConfigPath` to point at a config JSON instead of the seeded default (`%LOCALAPPDATA%\ScriptSuite\Configs\<scriptId>.json`). The 7 cleanup/admin scripts additionally accept `-DryRun` and `-IncludeOnly`; the two report scripts (`SoftwareInventory`, `SystemHealthReport`) take `-ConfigPath` only.
+
+```powershell
+# Preview what would change, without touching anything (7 of 9 scripts)
+.\scripts\TempCleanup\TempCleanup.ps1 -DryRun
+
+# Use a custom config file
+.\scripts\ClearEventLogs\ClearEventLogs.ps1 -ConfigPath .\my-config.json
+
+# Restrict the run to specific items (values are script-specific, see below)
+.\scripts\TempCleanup\TempCleanup.ps1 -IncludeOnly "$env:TEMP\old-installer.exe"
+```
+
+`-IncludeOnly` values differ per script — copy them from a `-DryRun` preview when unsure:
+
+| Script | `-IncludeOnly` accepts |
+|--------|------------------------|
+| `TempCleanup`, `ScreenshotsCleanup`, `DownloadsCleanup` | Full file paths (config `IgnorePatterns` still win) |
+| `EmptyFolderCleanup` | Full folder paths (default ignore list still wins) |
+| `ClearEventLogs` | Event log names, e.g. `System`, `Application` |
+| `RestorePoint` | The restore point `Description` from config (e.g. `Monthly Cleanup`); a non-matching value skips the run |
+| `EmptyRecycleBin` | `SelectionId` values from dry-run output — not display names; an empty list empties nothing |
+
+The dashboard passes these parameters automatically for manual runs (selected items become `-IncludeOnly`, edited configs are written to `%LOCALAPPDATA%\ScriptSuite\Configs\`); the flags above are for direct CLI use.
 
 ## Prerequisites
 
@@ -102,25 +129,25 @@ Each script supports dry-run preview where `supportsDryRun: true` in its manifes
 
 ## Scheduling — unattended runs via Task Scheduler
 
-Every script (all 9, including the 2 admin ones) can be scheduled from its tile **Schedule** button or from the **Scheduled Tasks** overview window. The dialog supports `Days`, `Hours`, and `Weeks` intervals:
+Every script (all 9, including the 2 admin ones) can be scheduled from its tile **Schedule** button or from the **Scheduled** tab. The schedule editor supports `Days`, `Hours`, and `Weeks` intervals:
 * **Weekly recurrence & weekday selection:** When `Weeks` is selected, Mon–Sun checkboxes allow choosing any combination of weekdays (at least one required). For multi-week schedules (`Interval > 1`), a start date picker anchors the recurrence week cycle.
 * **Daily and hourly start date:** For `Days` or `Hours`, specify an optional start date to anchor recurrence or delay the first execution.
 * **Live next run preview:** Displays `"Next run: Ddd dd.MM.yyyy HH:mm"` computed from the exact trigger calculation algorithm.
 * **Collision warnings:** Non-blocking warning banner notifies you if another enabled script is scheduled at the same time on overlapping days to avoid `Skipped — app was busy` single-instance mutex conflicts.
 * **Two tiers under the hood, one UI:** 7 non-admin scripts register `InteractiveToken Limited` tasks without UAC unless updating an existing admin-owned task returns Access Denied (`0x80070005`); 2 admin scripts (`ClearEventLogs`, `RestorePoint`) register `S4U HighestAvailable` tasks and prompt for UAC once at save. After saving, scheduled runs execute headlessly in the background with no UAC prompts.
 * **Per-script risk opt-in:** First time you schedule an admin script, check `I understand the risks` (stored in `%LOCALAPPDATA%\ScriptSuite\risk-consents.json` per-script, persists after unscheduling). This is separate from the **one-time UAC at Save** needed to register a `HighestAvailable` task.
-* **Dedicated Scheduled Tasks window:** Header `Scheduled` button opens `Scheduled Tasks` (`ScheduledTasksWindow`), listing all 9 scripts with their active schedule summary (`Active Schedule` badge), last-ran timestamp/outcome, and a `Configure` button for each script.
-* **Unified Run History:** Header `History` button opens the unified `Run History` window (`HistoryWindow`), combining manual and scheduled runs in one list with `Manual` / `Scheduled` trigger badges, search, **Trigger** (`All` / `Manual` / `Scheduled`) and **Outcome** filters, pagination (100 rows per page), and expandable per-row log details (`Open log file` / `Open folder`). `SkippedBusy` (`Skipped — app was busy`) is recorded as a distinct outcome (not silently dropped, not queued) when a scheduled trigger fires while the dashboard is open (`Global\ScriptSuite_SingleInstance_<SID>` mutex + file-lock fallback).
+* **Scheduled tab:** Lists all 9 scripts with their active schedule summary (`Active Schedule` badge), last-ran timestamp/outcome, and a `Configure` button for each script.
+* **Unified Run History:** The `History` tab combines manual and scheduled runs in one list with `Manual` / `Scheduled` trigger badges, search, **Trigger** (`All` / `Manual` / `Scheduled`) and **Outcome** filters, pagination (100 rows per page), and expandable per-row log details (`Open log file` / `Open folder`). `SkippedBusy` (`Skipped — app was busy`) is recorded as a distinct outcome (not silently dropped, not queued) when a scheduled trigger fires while the dashboard is open (`Global\ScriptSuite_SingleInstance_<SID>` mutex + file-lock fallback).
 * **App remains closed between runs:** Task Scheduler launches `ScriptSuite.exe --scheduled-run <id>` headlessly, runs via `Services/ScriptExecutor.cs` `CreateDefault` (self-contained fix for `PSHOME`/`CimCmdlets` headless), inserts into `history.db` (`RunHistory`, mirrored to `ScheduledRuns` for compatibility), and exits — no tray or background process and no toast notifications.
-* **Storage:** Schedules live in `%LOCALAPPDATA%\ScriptSuite\schedules.json` (`Models/ScheduleEntry.cs`), `risk-consents.json`, and `history.db` (`Services/RunHistoryStore.cs`, auto-pruned after 28 days). `Remove Schedule` in the same dialog unregisters the task (`Unregister-ScheduledTask`) and clears the entry (dashboard `◷` indicator `HasSchedule`/`ScheduleSummary` disappears).
+* **Storage:** Schedules live in `%LOCALAPPDATA%\ScriptSuite\schedules.json` (`Models/ScheduleEntry.cs`), `risk-consents.json`, and `history.db` (`Services/RunHistoryStore.cs`, auto-pruned after 28 days). `Remove Schedule` in the editor unregisters the task (`Unregister-ScheduledTask`) and clears the entry (dashboard `◷` indicator `HasSchedule`/`ScheduleSummary` disappears).
 
 ## Themes
 
-The dashboard header's circular **Moon/Sun** theme toggle button switches between Catppuccin Mocha (dark, `#1E1E2E`) and Latte (light, `#EFF1F5`) at runtime — no restart required — and persists to `%LOCALAPPDATA%\ScriptSuite\theme.json` (default Dark, so existing installs are unaffected). All windows (Dashboard, Settings, Run, History, Scheduled Tasks, Schedule, and First-Run Wizard) follow the selected palette via `DynamicResource` (`Themes/Tokens.xaml` / `Themes/Tokens.Latte.xaml`), with custom `TextBox`, `ComboBox`, and `ComboBoxItem` control templates bound to theme tokens (`v3.2.3+`) so third-party theming tools (such as Windhawk) do not break control contrast or clipping.
+The dashboard header's circular **Moon/Sun** theme toggle button switches between Catppuccin Mocha (dark, `#1E1E2E`) and Latte (light, `#CCD0DA` workspace with `#EFF1F5` cards) at runtime — no restart required — and persists to `%LOCALAPPDATA%\ScriptSuite\theme.json` (default Dark, so existing installs are unaffected). The workspace tabs and confirmation dialogs follow the selected palette via `DynamicResource` (`Themes/Tokens.xaml` / `Themes/Tokens.Latte.xaml`), with custom `TextBox`, `ComboBox`, and `ComboBoxItem` control templates bound to theme tokens (`v3.2.3+`) so third-party theming tools (such as Windhawk) do not break control contrast or clipping.
 
 ## Help
 
-Contextual `?` buttons appear in the dashboard header (`Script Suite / Dashboard`), each script's Settings window (next to the script name for overview + per-field `?` next to Label/Unit for field-level detail), the Run window (next to the script name), and the Schedule dialog (next to the title). Click to expand a themed panel — not a separate manual. Help is per-field `helpDetail` (manifest) and per-window overview (P0/P1: ClearEventLogs, EmptyRecycleBin, DownloadsCleanup Advanced Rules, Scheduling, Temp/Screenshots/EmptyFolder, RestorePoint, Run window). P2/P3 (History, Dashboard legend, SystemHealthReport, SoftwareInventory, Theme toggle) intentionally have no extra help this pass. First-run wizard reuses `SettingsForm`, so `?` appears there too with no layout break.
+Contextual `?` buttons appear in the dashboard header (`Script Suite / Dashboard`), each script's Settings tab (next to the script name for overview + per-field `?` next to Label/Unit for field-level detail), the Run tab (next to the script name), and the Schedule tab (next to the title). Click to expand a themed panel — not a separate manual. Help is per-field `helpDetail` (manifest) and per-window overview (P0/P1: ClearEventLogs, EmptyRecycleBin, DownloadsCleanup Advanced Rules, Scheduling, Temp/Screenshots/EmptyFolder, RestorePoint, Run window). P2/P3 (History, Dashboard legend, SystemHealthReport, SoftwareInventory, Theme toggle) intentionally have no extra help this pass. First-run wizard reuses `SettingsForm`, so `?` appears there too with no layout break.
 
 ## Known limitations & notices
 
