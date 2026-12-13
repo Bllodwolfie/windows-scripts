@@ -9,7 +9,7 @@ A Windows maintenance suite — a WPF dashboard (`ScriptSuite`) over nine self-c
 
 ![ScriptSuite dashboard](assets/dashboard.png)
 
-*ScriptSuite dashboard in Mocha dark (966×633) — showing the top Cleanup tiles; Empty Recycle Bin, System, and Reports sections continue below. Each tile shows last-run status and any active schedule (`◷`), plus `Run All` selection and `Run`, `Settings`, `Schedule`, and `Hide` controls. The circular theme toggle (Moon/Sun), `History`, `Scheduled`, and `Run All` buttons (plus `?` help) are in the header.*
+*ScriptSuite dashboard in Mocha dark (1919×1079) — showing the top Cleanup tiles. Each tile shows last-run status and any active schedule (`◷`), plus `Run All` selection and `Run`, `Settings`, `Schedule`, and `Hide` controls. The circular theme toggle (Moon/Sun), `History`, `Scheduled`, and `Run All` buttons (plus `?` help) are in the header.*
 
 ## Download — for most users (no SDK needed)
 
@@ -90,7 +90,7 @@ Defaults live in `ScriptSuite/DefaultConfigs/*.json` and copy to `%LOCALAPPDATA%
 
 Each script supports dry-run preview where `supportsDryRun: true` in its manifest (7 of 9; `SoftwareInventory` and `SystemHealthReport` are reports, not previews).
 
-*Sample `System Health Report` output (Catppuccin Mocha with built-in Mocha/Latte toggle, 1920×1080) — see `assets/preview.png`:*
+*Sample `System Health Report` output (Catppuccin Mocha with built-in Mocha/Latte toggle, 1874×1015) — see `assets/preview.png`:*
 
 ![Sample System Health Report](assets/preview.png)
 
