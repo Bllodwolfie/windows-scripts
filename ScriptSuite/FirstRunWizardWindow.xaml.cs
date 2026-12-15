@@ -28,7 +28,7 @@ namespace ScriptSuite;
 /// guarantee is therefore about completion state (marker), not about discarding
 /// partial edits. "Use recommended defaults" additionally overwrites all of a
 /// step's fields with that script's manifest defaults before advancing.</summary>
-public partial class FirstRunWizardWindow : Window
+public partial class FirstRunWizardWindow : WorkspacePage
 {
     private readonly List<ScriptManifest> _steps;
     private readonly ScriptConfigService _config;
@@ -97,13 +97,7 @@ public partial class FirstRunWizardWindow : Window
 
     private void Skip_Click(object sender, RoutedEventArgs e) => CompleteAndClose();
 
-    protected override void OnClosing(CancelEventArgs e)
-    {
-        // Save any in-flight text edit, but do NOT write the marker: closing
-        // the wizard before finishing/skipping means it shows again next launch.
-        _form?.FlushPending();
-        base.OnClosing(e);
-    }
+    internal override void FlushEdits() => _form?.FlushPending();
 
     protected override void OnKeyDown(KeyEventArgs e)
     {

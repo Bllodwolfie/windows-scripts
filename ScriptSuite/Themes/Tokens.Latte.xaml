@@ -2,9 +2,9 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- Latte palette — same keys as Tokens.xaml (Mocha). Phase 2 switches via MergedDictionaries swap. -->
     <!-- Background -->
-    <SolidColorBrush x:Key="Brush.Background.Primary" Color="#FFEFF1F5" />
-    <SolidColorBrush x:Key="Brush.Background.Card" Color="#FFCCD0DA" />
-    <SolidColorBrush x:Key="Brush.Background.Card.Hover" Color="#FFBCC0CC" />
+    <SolidColorBrush x:Key="Brush.Background.Primary" Color="#FFCCD0DA" />
+    <SolidColorBrush x:Key="Brush.Background.Card" Color="#FFEFF1F5" />
+    <SolidColorBrush x:Key="Brush.Background.Card.Hover" Color="#FFE6E9EF" />
     <SolidColorBrush x:Key="Brush.Background.Badge.Custom" Color="#FFFE640B" />
 
     <!-- Foreground -->

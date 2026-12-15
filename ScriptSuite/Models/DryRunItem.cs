@@ -6,6 +6,8 @@ public sealed class DryRunItem
 {
     public string Action { get; set; } = "";
     public string Target { get; set; } = "";
+    public string? SelectionId { get; set; }
+    public string SelectionKey => SelectionId ?? Target;
     public string Detail { get; set; } = "";
 
     public string ActionDisplay =>

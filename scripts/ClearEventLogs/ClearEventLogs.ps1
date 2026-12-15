@@ -1,10 +1,11 @@
-# Clears Windows event logs. Before clearing a log it is first exported to
+# Clears Windows event logs atomically. Each target log is backed up and
+# cleared in a single wevtutil cl <LogName> /bu:<BackupPath> operation to
 # Documents\Script_Logs\EventLogBackups\<LogName>_<timestamp>.evtx; if that
-# backup fails, the log is left untouched and reported as failed (never clear
-# a log you couldn't back up). Enumerates logs with Get-WinEvent -ListLog,
-# clears every enabled, non-empty log via wevtutil, and prints a summary of
-# cleared vs failed. Errors are surfaced, not blanket-suppressed, so real
-# problems (permissions, corrupt logs) are visible.
+# atomic backup/clear fails, the log is left untouched and reported as failed
+# (never clear a log you couldn't back up). Enumerates logs with
+# Get-WinEvent -ListLog, clears every enabled, non-empty log via wevtutil, and
+# prints a summary of cleared vs failed. Errors are surfaced, not
+# blanket-suppressed, so real problems (permissions, corrupt logs) are visible.
 
 param(
     [switch]$DryRun,
@@ -24,7 +25,8 @@ if (Test-Path -LiteralPath $ConfigPath) {
 
 # JSON stores env-var paths as "%USERPROFILE%\..."; expand them at load time.
 function Expand-ConfigPath([string]$Path) {
-    [Environment]::ExpandEnvironmentVariables($Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    [Environment]::ExpandEnvironmentVariables($Path.Trim().Trim('"', "'"))
 }
 
 function Test-BackupDirScope([string]$Path) {
@@ -38,7 +40,7 @@ function Test-BackupDirScope([string]$Path) {
 
     $driveRoot = [System.IO.Path]::GetPathRoot($full)
     if (-not [string]::IsNullOrEmpty($driveRoot) -and $norm.Equals($driveRoot.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
-        Write-Error "ClearEventLogs: BackupDir '$clean' is a drive root — aborting."
+        Write-Error "ClearEventLogs: BackupDir '$clean' is a drive root - aborting."
         exit 1
     }
 
@@ -74,7 +76,7 @@ function Test-BackupDirScope([string]$Path) {
     foreach ($d in $deniedTargets) {
         if ($norm.Equals($d, [StringComparison]::OrdinalIgnoreCase) -or
             $d.StartsWith($norm + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-            Write-Error "ClearEventLogs: BackupDir '$clean' is denylisted or an ancestor of protected path '$d' — aborting."
+            Write-Error "ClearEventLogs: BackupDir '$clean' is denylisted or an ancestor of protected path '$d' - aborting."
             exit 1
         }
     }
@@ -93,7 +95,7 @@ function Test-BackupDirScope([string]$Path) {
     foreach ($sp in $systemPrefixes) {
         if ($norm.Equals($sp, [StringComparison]::OrdinalIgnoreCase) -or
             $norm.StartsWith($sp + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-            Write-Error "ClearEventLogs: BackupDir '$clean' must not be inside Program Files or Windows ('$sp') — aborting."
+            Write-Error "ClearEventLogs: BackupDir '$clean' must not be inside Program Files or Windows ('$sp') - aborting."
             exit 1
         }
     }
@@ -101,10 +103,10 @@ function Test-BackupDirScope([string]$Path) {
 
 $backupDir = Expand-ConfigPath $Config.BackupDir
 Test-BackupDirScope $backupDir
-$null = New-Item -ItemType Directory -Path $backupDir -Force -ErrorAction SilentlyContinue
+$backupDir = [System.IO.Path]::GetFullPath($backupDir)
 
 # CutoffDays (int, default 0): only clear logs whose NEWEST event is older than
-# this many days (stale/inactive logs). 0 clears every enabled, non-empty log —
+# this many days (stale/inactive logs). 0 clears every enabled, non-empty log -
 # today's behavior; missing key is treated as 0. Windows cannot delete individual
 # log entries by age (wevtutil only clears whole logs), so per-log newest-event
 # age is the truthful age semantic. A log whose newest event can't be read is
@@ -115,10 +117,10 @@ $rawCut = $null
 if ($Config -is [hashtable] -and $Config.ContainsKey("CutoffDays")) { $rawCut = $Config["CutoffDays"] }
 elseif ($null -ne $Config.PSObject.Properties["CutoffDays"]) { $rawCut = $Config.CutoffDays }
 if ($null -ne $rawCut) {
-    try { $cutoffDays = [int]$rawCut } catch { Write-Warning "CutoffDays value '$rawCut' is invalid — using default 0"; $cutoffDays = 0 }
+    try { $cutoffDays = [int]$rawCut } catch { Write-Warning "CutoffDays value '$rawCut' is invalid - using default 0"; $cutoffDays = 0 }
 }
 if ($cutoffDays -lt 0) {
-    Write-Warning "CutoffDays is negative ($cutoffDays) — treating as 0 (clear all enabled logs with events)."
+    Write-Warning "CutoffDays is negative ($cutoffDays) - treating as 0 (clear all enabled logs with events)."
     $cutoffDays = 0
 }
 $cutoff = (Get-Date).AddDays(-$cutoffDays)
@@ -154,19 +156,23 @@ foreach ($log in $logTargets) {
     }
     $newest = Get-NewestEvent $log.LogName
     if ($null -eq $newest) {
-        $ageSkipped += [PSCustomObject]@{ LogName = $log.LogName; Reason = 'newest event unreadable — keeping' }
+        $ageSkipped += [PSCustomObject]@{ LogName = $log.LogName; Reason = 'newest event unreadable - keeping' }
     } elseif ($newest -lt $cutoff) {
         $targets += $log
         $newestByName[$log.LogName] = $newest
     } else {
-        $ageSkipped += [PSCustomObject]@{ LogName = $log.LogName; Reason = ('active (newest {0:yyyy-MM-dd}) — keeping' -f $newest) }
+        $ageSkipped += [PSCustomObject]@{ LogName = $log.LogName; Reason = ('active (newest {0:yyyy-MM-dd}) - keeping' -f $newest) }
     }
 }
 
 # Milestone 8: when the app confirms a preview with logs deselected it passes
 # -IncludeOnly (the log names the user kept checked); only those are cleared.
-if ($IncludeOnly.Count -gt 0) {
-    $targets = $targets | Where-Object { $IncludeOnly -contains $_.LogName }
+if ($PSBoundParameters.ContainsKey('IncludeOnly')) {
+    if ($IncludeOnly.Count -eq 0) {
+        $targets = @()
+    } else {
+        $targets = @($targets | Where-Object { $IncludeOnly -contains $_.LogName })
+    }
 }
 
 if ($DryRun) {
@@ -180,9 +186,9 @@ if ($DryRun) {
         }
     }
     $targets | ForEach-Object {
-        $detail = '{0} event(s); would be backed up to .evtx, then cleared' -f $_.RecordCount
+        $detail = '{0} event(s); would be atomically backed up to .evtx and cleared' -f $_.RecordCount
         if ($newestByName.ContainsKey($_.LogName)) {
-            $detail = '{0} event(s), newest {1:yyyy-MM-dd}; would be backed up to .evtx, then cleared' -f $_.RecordCount, $newestByName[$_.LogName]
+            $detail = '{0} event(s), newest {1:yyyy-MM-dd}; would be atomically backed up to .evtx and cleared' -f $_.RecordCount, $newestByName[$_.LogName]
         }
         [PSCustomObject]@{
             Action = 'Clear'
@@ -193,32 +199,54 @@ if ($DryRun) {
     exit
 }
 
+try {
+    if (Test-Path -LiteralPath $backupDir) {
+        $dirItem = Get-Item -LiteralPath $backupDir -ErrorAction Stop
+        if ($null -ne $dirItem -and -not $dirItem.PSIsContainer) {
+            throw "BackupDir is not a folder (is a file): $backupDir"
+        }
+    }
+    $null = New-Item -ItemType Directory -Path $backupDir -Force -ErrorAction Stop
+} catch {
+    Write-Error "ClearEventLogs: Failed to create backup folder '$backupDir': $_"
+    exit 1
+}
+
+function New-UniqueBackupPath([string]$Directory, [string]$LogName) {
+    # Log names can contain '/' (e.g. Provider/Operational), which is a path
+    # separator on Windows - sanitize them out of the backup filename.
+    $safeName = $LogName -replace '[\\/:*?"<>|]', '_'
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $candidate = Join-Path $Directory "$($safeName)_$stamp.evtx"
+    $suffix = 1
+    while (Test-Path -LiteralPath $candidate) {
+        $candidate = Join-Path $Directory "$($safeName)_$($stamp)_$suffix.evtx"
+        $suffix++
+    }
+    return $candidate
+}
+
 $cleared = 0
 $failed  = @()
 
 foreach ($log in $targets) {
-    # 1) Back up the log first; if the export fails, leave it untouched.
-    # Log names can contain '/' (e.g. Provider/Operational), which is a path
-    # separator on Windows - sanitize them out of the backup filename.
-    $safeName = $log.LogName -replace '[\\/:*?"<>|]', '_'
-    $backupPath = Join-Path $backupDir "$($safeName)_$(Get-Date -Format 'yyyyMMdd_HHmmss').evtx"
-    $exportErr = (& wevtutil epl $log.LogName $backupPath 2>&1) -join ' '
-    if ($LASTEXITCODE -ne 0) {
-        $failed += [PSCustomObject]@{
-            LogName = $log.LogName
-            Reason  = if ($exportErr.Trim()) { "backup failed: $($exportErr.Trim())" } else { "backup failed: wevtutil exit code $LASTEXITCODE" }
-        }
-        continue
-    }
-
-    # 2) Clear it, now that a restorable backup exists.
-    $errOut = (& wevtutil cl $log.LogName 2>&1) -join ' '
+    # Back up and clear atomically in a single wevtutil cl /bu: call so events
+    # arriving between export and clear cannot be discarded unbacked.
+    $backupPath = New-UniqueBackupPath $backupDir $log.LogName
+    $cmdOut = (& wevtutil cl $log.LogName "/bu:$backupPath" 2>&1) -join ' '
     if ($LASTEXITCODE -eq 0) {
-        $cleared++
+        if (Test-Path -LiteralPath $backupPath) {
+            $cleared++
+        } else {
+            $failed += [PSCustomObject]@{
+                LogName = $log.LogName
+                Reason  = "clear returned 0, but backup file was not found at '$backupPath'"
+            }
+        }
     } else {
         $failed += [PSCustomObject]@{
             LogName = $log.LogName
-            Reason  = if ($errOut.Trim()) { $errOut.Trim() } else { "wevtutil exit code $LASTEXITCODE" }
+            Reason  = if ($cmdOut.Trim()) { "backup/clear failed: $($cmdOut.Trim())" } else { "backup/clear failed: wevtutil exit code $LASTEXITCODE" }
         }
     }
 }

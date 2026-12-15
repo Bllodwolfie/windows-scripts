@@ -7,11 +7,13 @@ namespace ScriptSuite.ViewModels;
 /// the real run via -IncludeOnly. Checked by default.</summary>
 public sealed class RunSelectionItem : ViewModelBase
 {
-    private bool _isChecked = true;
+    private bool _isChecked;
+    public bool CanSelect => Item.Action != "Skip" && Item.Action != "Summary";
 
     public RunSelectionItem(DryRunItem item)
     {
         Item = item;
+        _isChecked = CanSelect;
     }
 
     public DryRunItem Item { get; }
@@ -23,6 +25,6 @@ public sealed class RunSelectionItem : ViewModelBase
     public bool IsChecked
     {
         get => _isChecked;
-        set => Set(ref _isChecked, value);
+        set => Set(ref _isChecked, CanSelect && value);
     }
 }

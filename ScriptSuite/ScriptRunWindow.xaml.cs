@@ -25,7 +25,7 @@ namespace ScriptSuite;
 /// shows only the items that are still outstanding, so resuming never redoes
 /// items the interrupted run already processed.
 /// </summary>
-public partial class ScriptRunWindow : Window
+public partial class ScriptRunWindow : WorkspacePage
 {
     private readonly ScriptManifest _manifest;
     private readonly ScriptExecutor _executor;
@@ -34,6 +34,7 @@ public partial class ScriptRunWindow : Window
     private readonly ObservableCollection<RunSelectionItem> _selections = new();
     private readonly ObservableCollection<string> _logs = new();
     private bool _running;
+    internal override bool CanClose => !_running && CloseButton.IsEnabled;
 
     public ScriptRunWindow(ScriptManifest manifest, ScriptExecutor executor, RunHistoryStore history,
         RunJournal? resumeJournal = null)
@@ -44,7 +45,6 @@ public partial class ScriptRunWindow : Window
         _history = history;
         _resumeJournal = resumeJournal;
 
-        Title = resumeJournal is null ? "Run — " + manifest.DisplayName : "Resume — " + manifest.DisplayName;
         NameText.Text = manifest.DisplayName;
         DescriptionText.Text = manifest.Description;
         if (resumeJournal is not null)
@@ -69,12 +69,17 @@ public partial class ScriptRunWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        Loaded -= OnLoaded;
+        // A recovery preview may clear a completed journal. Finish it before
+        // another run can claim the journal by closing this tab.
+        CloseButton.IsEnabled = false;
         if (_resumeJournal is not null)
             await LoadResumePreviewAsync();
         else if (_manifest.SupportsDryRun)
             await LoadPreviewAsync();
         else
             ShowNonDryRunPreview();
+        CloseButton.IsEnabled = true;
     }
 
     private void ShowNonDryRunPreview()
@@ -176,7 +181,7 @@ public partial class ScriptRunWindow : Window
             return;
         }
 
-        foreach (var item in items.Where(i => _resumeJournal!.IncludeOnly.Contains(i.Target)))
+        foreach (var item in items.Where(i => _resumeJournal!.IncludeOnly.Contains(i.SelectionKey)))
             _selections.Add(new RunSelectionItem(item));
 
         if (_selections.Count == 0)
@@ -203,12 +208,13 @@ public partial class ScriptRunWindow : Window
     private async void ConfirmButton_Click(object sender, RoutedEventArgs e)
     {
         var trustStore = new ConfigTrustStore();
-        if (!ConfigReviewDialog.EnsureTrusted(this, _manifest, trustStore))
+        if (!ConfigReviewDialog.EnsureTrusted(Window.GetWindow(this), _manifest, trustStore))
             return;
 
         var includeOnly = _manifest.SupportsDryRun
-            ? _selections.Where(s => s.IsChecked).Select(s => s.Target).ToList()
+            ? _selections.Where(s => s.IsChecked).Select(s => s.Item.SelectionKey).ToList()
             : null;
+        if (includeOnly is { Count: 0 }) return;
         await RunAsync(includeOnly);
     }
 

@@ -7,20 +7,23 @@ param(
 )
 
 # Fallback defaults, used only when the config file is missing (see TempCleanup).
-$Config = @{
+$defaultConfig = @{
     OutputFile = "$env:USERPROFILE\Documents\Script_Logs\Software_Inventory.txt"
 }
+$Config = $defaultConfig.Clone()
 
 if (Test-Path -LiteralPath $ConfigPath) {
     try {
-        $loaded = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
-        if ($null -ne $loaded) { $Config = $loaded } else { throw "empty config" }
+        $raw = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop
+        if ($null -eq $raw -or $raw.Trim() -eq "") {
+            Write-Warning "SoftwareInventory config is empty at $ConfigPath — using defaults (OutputFile=$($Config.OutputFile))."
+        } else {
+            $loaded = $raw | ConvertFrom-Json -ErrorAction Stop
+            if ($null -ne $loaded) { $Config = $loaded }
+            else { Write-Warning "SoftwareInventory config is corrupt or unreadable at $ConfigPath — using defaults (OutputFile=$($Config.OutputFile)). Check or reset the config via Settings." }
+        }
     } catch {
         Write-Warning "SoftwareInventory config is corrupt or unreadable at $ConfigPath — using defaults (OutputFile=$($Config.OutputFile)). Check or reset the config via Settings."
-    }
-    $raw = (Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction SilentlyContinue)
-    if ($null -ne $raw -and $raw.Trim() -eq "") {
-        Write-Warning "SoftwareInventory config is empty at $ConfigPath — using defaults (OutputFile=$($Config.OutputFile))."
     }
 }
 

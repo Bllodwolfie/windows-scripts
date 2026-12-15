@@ -15,7 +15,7 @@ namespace ScriptSuite;
 /// it did. Deliberately read-only with no search/filter yet — Phase 4 builds
 /// search/filter on top of this same GetRecent() data.
 /// </summary>
-public partial class HistoryWindow : Window
+public partial class HistoryWindow : WorkspacePage
 {
     private readonly RunHistoryStore _history;
     private readonly ManifestCatalog _catalog;
@@ -57,7 +57,7 @@ public partial class HistoryWindow : Window
                 LogFileHint = hint,
             });
         }
-        ApplyFilter();
+        ApplyFilter(resetPage: false);
     }
 
     private void Filter_Changed(object sender, RoutedEventArgs e)
@@ -66,7 +66,7 @@ public partial class HistoryWindow : Window
         ApplyFilter();
     }
 
-    private void ApplyFilter()
+    private void ApplyFilter(bool resetPage = true)
     {
         _filtered.Clear();
         string q = SearchBox.Text?.Trim() ?? "";
@@ -88,7 +88,7 @@ public partial class HistoryWindow : Window
                 continue;
             _filtered.Add(r);
         }
-        _currentPage = 1;
+        if (resetPage) _currentPage = 1;
         RefreshPage();
     }
 

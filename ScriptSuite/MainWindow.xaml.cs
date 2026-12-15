@@ -1,4 +1,7 @@
+using System.ComponentModel;
 using System.Windows;
+using System.Windows.Media.Animation;
+using ScriptSuite.Models;
 using System.Windows.Controls;
 using ScriptSuite.Services;
 using ScriptSuite.ViewModels;
@@ -29,6 +32,13 @@ public partial class MainWindow : Window
 
         _vm = new MainWindowViewModel(catalog, stateStore, scheduleStore, historyStore);
         DataContext = _vm;
+        var history = new HistoryWindow(historyStore, catalog);
+        history.CloseRequested += () => Workspace.SelectedItem = DashboardTab;
+        HistoryTab.Content = history;
+        var schedules = new ScheduledTasksWindow(catalog, scheduleStore, historyStore);
+        schedules.ConfigureRequested += OpenSchedule;
+        schedules.CloseRequested += () => Workspace.SelectedItem = DashboardTab;
+        SchedulesTab.Content = schedules;
         RefreshView();
 
         UpdateThemeToggleIcon();
@@ -67,69 +77,118 @@ public partial class MainWindow : Window
         if (order.Count == 0)
             return;
 
-        _vm.IsRunning = true;
-        try
-        {
-            var preview = new RunAllPreviewWindow(_executor, order, _historyStore);
-            preview.Owner = this;
-            preview.ShowDialog();
-        }
-        finally
-        {
-            _vm.IsRunning = false;
-            RefreshView();
-        }
-    }
-
-    private void HistoryButton_Click(object sender, RoutedEventArgs e)
-    {
-        var window = new HistoryWindow(_historyStore, _catalog) { Owner = this };
-        window.ShowDialog();
-    }
-
-    private void ScheduledTasksButton_Click(object sender, RoutedEventArgs e)
-    {
-        var window = new ScheduledTasksWindow(_catalog, _scheduleStore, _historyStore, _riskStore) { Owner = this };
-        window.ShowDialog();
-        RefreshView();
+        OpenRunTab("Run All", new RunAllPreviewWindow(_executor, order, _historyStore));
     }
 
     private void ScheduleButton_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is ScriptRowViewModel row)
-        {
-            var dlg = new ScheduleWindow(row.Manifest, _scheduleStore, _riskStore, _catalog) { Owner = this };
-            if (dlg.ShowDialog() == true) RefreshView();
-        }
+            OpenSchedule(row.Manifest);
     }
+
+    private void OpenSchedule(ScriptManifest manifest) =>
+        OpenTask("Schedule: " + manifest.DisplayName, () => new ScheduleWindow(manifest, _scheduleStore, _riskStore, _catalog));
 
     private void RunButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_vm.IsRunning)
-            return;
-        if ((sender as FrameworkElement)?.DataContext is ScriptRowViewModel row)
+        if (!_vm.IsRunning && (sender as FrameworkElement)?.DataContext is ScriptRowViewModel row)
+            OpenScriptRun(row.Manifest);
+    }
+
+    internal void OpenScriptRun(ScriptManifest manifest, RunJournal? journal = null) =>
+        OpenRunTab((journal is null ? "Run: " : "Resume: ") + manifest.DisplayName,
+            new ScriptRunWindow(manifest, _executor, _historyStore, journal));
+
+    private void OpenRunTab(string title, WorkspacePage page)
+    {
+        _vm.IsRunning = true;
+        SetSettingsEnabled(false);
+        OpenTask(title, () => page, () =>
         {
-            _vm.IsRunning = true;
-            try
+            _vm.IsRunning = false;
+            SetSettingsEnabled(true);
+        });
+    }
+
+    private void SetSettingsEnabled(bool enabled)
+    {
+        foreach (TabItem tab in Workspace.Items)
+            if (tab.Content is SettingsWindow settings)
             {
-                var window = new ScriptRunWindow(row.Manifest, _executor, _historyStore) { Owner = this };
-                window.ShowDialog();
+                settings.FlushEdits();
+                tab.IsEnabled = enabled;
             }
-            finally
-            {
-                _vm.IsRunning = false;
-                RefreshView();
-            }
-        }
     }
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.DataContext is ScriptRowViewModel row)
+        if (!_vm.IsRunning && (sender as FrameworkElement)?.DataContext is ScriptRowViewModel row)
+            OpenTask("Settings: " + row.Manifest.DisplayName, () => new SettingsWindow(row.Manifest, _configService));
+    }
+
+    private void OpenTask(string title, Func<WorkspacePage> create, Action? afterClose = null)
+    {
+        foreach (TabItem existing in Workspace.Items)
+            if (Equals(existing.Header, title))
+            {
+                Workspace.SelectedItem = existing;
+                existing.Focus();
+                return;
+            }
+
+        var previous = (TabItem)Workspace.SelectedItem;
+        var page = create();
+        var tab = new TabItem { Header = title, Content = page };
+        page.CloseRequested += () =>
         {
-            var window = new SettingsWindow(row.Manifest, _configService) { Owner = this };
-            window.ShowDialog();
-        }
+            page.FlushEdits();
+            Workspace.SelectedItem = Workspace.Items.Contains(previous) && previous.IsEnabled ? previous : DashboardTab;
+            Workspace.Items.Remove(tab);
+            afterClose?.Invoke();
+            RefreshView();
+        };
+        Workspace.Items.Add(tab);
+        Workspace.SelectedItem = tab;
+        tab.Focus();
+    }
+
+    internal void OpenSetup(Action finished)
+    {
+        DashboardTab.IsEnabled = HistoryTab.IsEnabled = SchedulesTab.IsEnabled = false;
+        OpenTask("Setup", () => new FirstRunWizardWindow(_catalog.All, _configService), () =>
+        {
+            DashboardTab.IsEnabled = HistoryTab.IsEnabled = SchedulesTab.IsEnabled = true;
+            Workspace.SelectedItem = DashboardTab;
+            finished();
+        });
+    }
+
+    private void Workspace_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (e.OriginalSource != sender || e.AddedItems.Count == 0) return;
+        if (e.RemovedItems.Count > 0 && e.RemovedItems[0] is TabItem { Content: WorkspacePage previous })
+            previous.FlushEdits();
+        if (e.AddedItems[0] is TabItem { Content: FrameworkElement page } && SystemParameters.ClientAreaAnimation)
+            page.BeginAnimation(OpacityProperty, new DoubleAnimation(0.65, 1, TimeSpan.FromMilliseconds(160))
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop
+            });
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        foreach (TabItem tab in Workspace.Items)
+            if (tab.Content is WorkspacePage page)
+            {
+                page.FlushEdits();
+                if (!page.CanClose)
+                {
+                    Workspace.SelectedItem = tab;
+                    e.Cancel = true;
+                }
+            }
+        base.OnClosing(e);
     }
 
     private void ThemeToggleButton_Click(object sender, RoutedEventArgs e)

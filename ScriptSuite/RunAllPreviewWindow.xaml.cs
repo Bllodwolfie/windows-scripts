@@ -7,13 +7,14 @@ using ScriptSuite.ViewModels;
 
 namespace ScriptSuite;
 
-public partial class RunAllPreviewWindow : Window
+public partial class RunAllPreviewWindow : WorkspacePage
 {
     private readonly ScriptExecutor _executor;
     private readonly RunHistoryStore _history;
     private readonly IReadOnlyList<ScriptManifest> _order;
     private readonly ObservableCollection<RunScriptPreviewItem> _sections = new();
     private bool _running;
+    internal override bool CanClose => !_running;
     private int _finalized;
 
     public RunAllPreviewWindow(ScriptExecutor executor, IReadOnlyList<ScriptManifest> order, RunHistoryStore history)
@@ -28,6 +29,7 @@ public partial class RunAllPreviewWindow : Window
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        Loaded -= OnLoaded;
         foreach (var manifest in _order)
             _sections.Add(new RunScriptPreviewItem(manifest));
 
@@ -89,12 +91,16 @@ public partial class RunAllPreviewWindow : Window
         {
             if (!trustStore.IsTrusted(section.Manifest.Id))
             {
-                if (!ConfigReviewDialog.EnsureTrusted(this, section.Manifest, trustStore))
+                if (!ConfigReviewDialog.EnsureTrusted(Window.GetWindow(this), section.Manifest, trustStore))
                     return;
             }
         }
 
+        var binSelection = _sections.FirstOrDefault(s => s.Manifest.Id == "EmptyRecycleBin")?
+            .PreviewItems.Where(i => i.Action == "Delete" && i.SelectionId != null)
+            .Select(i => i.SelectionId!).ToArray();
         _running = true;
+        CloseButton.IsEnabled = false;
         ConfirmButton.IsEnabled = false;
         await Task.Run(() =>
         {
@@ -117,7 +123,8 @@ public partial class RunAllPreviewWindow : Window
                 {
                     result = manifest.RequiresAdmin
                         ? _executor.RunElevated(manifest.Id, configPath)
-                        : _executor.ExecuteInProcess(manifest.Id, configPath, dryRun: false);
+                        : _executor.ExecuteInProcess(manifest.Id, configPath, dryRun: false,
+                            includeOnly: manifest.Id == "EmptyRecycleBin" ? binSelection : null);
                 }
                 catch (Exception ex)
                 {
@@ -165,6 +172,8 @@ public partial class RunAllPreviewWindow : Window
                 t.Visibility = Visibility.Visible;
             });
         });
+        _running = false;
+        CloseButton.IsEnabled = true;
     }
 
     /// <summary>Top-line aggregate across all sections, recomputed from the same
@@ -203,6 +212,7 @@ public partial class RunAllPreviewWindow : Window
             }
         }
         int reportOnly = _sections.Count(s => !s.Manifest.SupportsDryRun);
+        ConfirmButton.IsEnabled = _finalized == _sections.Count;
         SummaryText.Text = BuildSummaryText(del, mov, skip, reportOnly, _finalized, _sections.Count);
     }
 

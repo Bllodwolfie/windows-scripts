@@ -263,24 +263,8 @@ foreach ($r in $rawRoots) {
     }
 }
 
-# De-duplicate roots: drop a root that lies inside another listed root
-$sortedRoots = @($normalizedRoots | Sort-Object { $_.Length })
-$filteredRoots = [System.Collections.Generic.List[string]]::new()
-
-foreach ($candidate in $sortedRoots) {
-    $isNested = $false
-    foreach ($existing in $filteredRoots) {
-        if ($candidate.StartsWith($existing + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
-            $candidate.StartsWith($existing + [System.IO.Path]::AltDirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-            $isNested = $true
-            Write-Warning "Dropping nested source folder '$candidate' because it is inside '$existing'"
-            break
-        }
-    }
-    if (-not $isNested) {
-        $filteredRoots.Add($candidate)
-    }
-}
+# Exact-duplicate source folders are deduplicated above. Overlapping parent/child
+# folders are intentionally kept because scanning is non-recursive (-File only).
 
 # R4: explicit warning on wrong-type CutoffDays
 $cutoffDays = 7
@@ -406,11 +390,23 @@ function Test-IgnoredPattern([string]$Name) {
     return $null
 }
 
+# Returns $true when the file's parent directory already equals $DestDir.
+function Test-SameDirectory([string]$FilePath, [string]$DestDir) {
+    if ([string]::IsNullOrWhiteSpace($FilePath) -or [string]::IsNullOrWhiteSpace($DestDir)) { return $false }
+    try {
+        $srcDir = [System.IO.Path]::GetFullPath((Split-Path $FilePath -Parent)).TrimEnd('\', '/')
+        $dstDir = [System.IO.Path]::GetFullPath($DestDir).TrimEnd('\', '/')
+        return $srcDir.Equals($dstDir, [StringComparison]::OrdinalIgnoreCase)
+    } catch {
+        return $false
+    }
+}
+
 if (-not $DryRun) { Write-Log "Cleanup started" }
 
 # B4: guard non-existent drive / bad provider — Get-ChildItem -File throws parameter-binding error on Z:\ instead of path-not-found
 $validRoots = [System.Collections.Generic.List[string]]::new()
-foreach ($root in $filteredRoots) {
+foreach ($root in $normalizedRoots) {
     if (Test-Path -LiteralPath $root) {
         $validRoots.Add($root)
     } else {
@@ -504,6 +500,14 @@ foreach ($source in $validRoots) {
                     }
                     return
                 }
+                if (Test-SameDirectory $fileFullName $destDir) {
+                    if ($DryRun) {
+                        [PSCustomObject]@{ Action = 'Skip'; Target = $fileFullName; Detail = 'already in destination folder [advanced rule]' }
+                    } else {
+                        Write-Log "SKIPPED : $name (already in destination folder: $destDir) [advanced rule]"
+                    }
+                    return
+                }
                 if ($DryRun) {
                     [PSCustomObject]@{ Action = 'Move'; Target = $fileFullName; Detail = 'to ' + $destDir + ' [advanced rule]' }
                 } else {
@@ -545,7 +549,17 @@ foreach ($source in $validRoots) {
     # Case 2: extension maps to a category folder -> move it there
     if ($extMap.ContainsKey($ext)) {
         $destDir = $extMap[$ext]
-        if ($DryRun) {
+        if (Test-SameDirectory $fileFullName $destDir) {
+            if ($DryRun) {
+                [PSCustomObject]@{
+                    Action = 'Skip'
+                    Target = $fileFullName
+                    Detail = 'already in destination folder'
+                }
+            } else {
+                Write-Log "SKIPPED : $name (already in destination folder: $destDir)"
+            }
+        } elseif ($DryRun) {
             [PSCustomObject]@{
                 Action = 'Move'
                 Target = $fileFullName

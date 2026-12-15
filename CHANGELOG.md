@@ -4,7 +4,17 @@ All notable changes to ScriptSuite are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Recycle Bin previews identify individual recycled files and recheck their deletion time at confirmation. Skipped entries cannot be selected, and an explicitly empty selection does nothing.
+- Temp Cleanup requests recycling directly from Windows. A failed recycle operation leaves the file in place and reports a warning. Added UTF-8 BOM encoding so Windows PowerShell 5.1 parses the script cleanly.
+- ClearEventLogs atomically backs up and clears each log via `wevtutil cl /bu:` with unique backup paths and PowerShell 5.1 parse compatibility.
+- RestorePoint passes `STATEMGRSTATUS.llSequenceNumber` to `END_SYSTEM_CHANGE` with `Pack = 1` struct layout matching `srrestoreptapi.h` and guards explicitly empty `-IncludeOnly`.
+- DownloadsCleanup and ScreenshotsCleanup keep explicitly listed nested subfolders (deduplicating only identical folders), and DownloadsCleanup skips moving files already inside their target folder.
+- SystemHealthReport removes the duplicate `Win32_OperatingSystem` CIM query, duplicate mascot file copies, and hardcoded error look-back window text; SoftwareInventory defines `$defaultConfig` cleanly.
+
 ### Added
+- Tab navigation for Dashboard, History, Scheduled, and individual tasks. Tab changes use a short fade when Windows animations are enabled.
+- The Latte workspace uses Surface 0 behind Base-colored cards.
 - Multi-folder scanning support for TempCleanup, ScreenshotsCleanup, and DownloadsCleanup (`TargetFolders` and `SourceDirs` with backward-compatible single-folder fallback, deduplication, and nested root elimination).
 
 ## [4.0.1] - 2026-11-16

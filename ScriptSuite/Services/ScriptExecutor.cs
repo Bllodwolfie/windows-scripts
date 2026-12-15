@@ -141,7 +141,7 @@ public sealed class ScriptExecutor
             ps.AddParameter("ConfigPath", configPath);
         if (dryRun)
             ps.AddParameter("DryRun", SwitchParameter.Present);
-        if (includeOnly is { Count: > 0 })
+        if (includeOnly is { Count: > 0 } || (scriptId == "EmptyRecycleBin" && includeOnly != null))
             ps.AddParameter("IncludeOnly", includeOnly.ToArray());
 
         // Stream output instead of buffering until Invoke returns, so a real
@@ -157,6 +157,7 @@ public sealed class ScriptExecutor
                 foreach (var p in o.Properties)
                 {
                     if (p.Name == "Action") item.Action = p.Value?.ToString() ?? "";
+                    else if (p.Name == "SelectionId") item.SelectionId = p.Value?.ToString();
                     else if (p.Name == "Target") item.Target = p.Value?.ToString() ?? "";
                     else if (p.Name == "Detail") item.Detail = p.Value?.ToString() ?? "";
                 }

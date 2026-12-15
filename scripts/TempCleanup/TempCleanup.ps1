@@ -74,13 +74,6 @@ function Test-Ignored([string]$FullName) {
     return $false
 }
 
-function ConvertTo-LongPath([string]$Path) {
-    if ($Path.StartsWith("\\?\")) { return $Path }
-    try { $full = [System.IO.Path]::GetFullPath($Path) } catch { return $Path }
-    if ($full.Length -ge 240) { return "\\?\" + $full }
-    return $full
-}
-
 function Test-PathScope([string]$Path, [string]$ExpectedRoot) {
     if ([string]::IsNullOrWhiteSpace($Path)) { Write-Error "Path must be absolute: $Path (empty)"; exit 1 }
     $clean = $Path.Trim().Trim('"', "'")
@@ -153,112 +146,50 @@ function Test-PathScope([string]$Path, [string]$ExpectedRoot) {
     if ($clean -match '[\. ]$') { Write-Warning "Trailing space/dot will be stripped by Windows: '$clean'" }
 }
 
-# Delete-path history (M2 / M8 / M9): why this code looks the way it does.
-#   M2 - the delete originally used the VisualBasic FileSystem API, which
-#        surfaces a MODAL native "File In Use" error dialog when a file is
-#        locked, hanging an unattended run forever (UIOption.OnlyErrorDialogs
-#        still shows error dialogs by design).
-#   M8 - Recycle-Bin operations could also raise confirm/UAC-style prompts.
-#        Fixed by deleting through direct APIs plus the DELETE-access probe
-#        below (a held handle) that closes the probe->delete race.
-#   M9 - residual gap: a holder that grants FILE_SHARE_DELETE passes the probe,
-#        so the delete itself must be UI-less. Hence the SHFileOperationW call
-#        below with FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT |
-#        FOF_NOERRORUI: no code path can show a dialog anymore, and a locked
-#        file is either silently recycled (delete-share granted) or reported
-#        as a skip.
-
-# Route deletions through the Recycle Bin (recoverable), never permanent
-# delete. See Remove-FileToRecycleBin below for the probe that keeps this safe
-# for unattended runs.
-
-# Native file API for the dialog-proofing probe. Requesting DELETE access on a
-# file succeeds only if every process currently holding it grants
-# FILE_SHARE_DELETE - i.e. the file can genuinely be moved to the Recycle Bin
-# right now. Holding that handle across the recycle call prevents another
-# process from stealing a conflicting lock in between, which closes the
-# probe-to-delete race that could otherwise surface the native "File In Use"
-# dialog.
-if (-not ('RecycleBin' -as [type])) {
+# Ask the Shell transfer source for a recycle operation specifically. A
+# general delete operation with ALLOWUNDO can still choose permanent deletion.
+if (-not $DryRun -and -not ('TempFileRecycler' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
-public static class RecycleBin {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct SHFILEOPSTRUCT {
-        public IntPtr hwnd;
-        public uint wFunc;
-        [MarshalAs(UnmanagedType.LPWStr)] public string pFrom;
-        [MarshalAs(UnmanagedType.LPWStr)] public string pTo;
-        public ushort fFlags;
-        public bool fAnyOperationsAborted;
-        public IntPtr hNameMappings;
-        [MarshalAs(UnmanagedType.LPWStr)] public string lpszProgressTitle;
+public static class TempFileRecycler {
+    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem {
+        void BindToHandler(IntPtr context, ref Guid handler, ref Guid iid, out ITransferSource source);
     }
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool CloseHandle(IntPtr hObject);
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    public static extern int SHFileOperationW(ref SHFILEOPSTRUCT lpFileOp);
-    // DELETE access (0x00010000), share READ|WRITE|DELETE (7), OPEN_EXISTING (3),
-    // FILE_FLAG_BACKUP_SEMANTICS (0x02000000) so it also works on directories.
-    public static IntPtr OpenDeleteHandle(string path) {
-        return CreateFileW(path, 0x00010000u, 7u, IntPtr.Zero, 3u, 0x02000000u, IntPtr.Zero);
+    [ComImport, Guid("00ADB003-BDE9-45C6-8E29-D09F9353E108"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ITransferSource {
+        // Unused vtable slots preceding RecycleItem in shobjidl_core.h.
+        void Advise(); void Unadvise(); void SetProperties(); void OpenItem(); void MoveItem();
+        void RecycleItem(IShellItem item, IShellItem recycleBin, uint flags, out IShellItem recycled);
     }
-    // Recycle a file to the Recycle Bin with no UI of any kind:
-    // FOF_ALLOWUNDO (0x40) sends it to the Recycle Bin instead of deleting it
-    // permanently; FOF_NOCONFIRMATION (0x10), FOF_SILENT (0x4) and
-    // FOF_NOERRORUI (0x2) suppress every dialog, including the native
-    // "File In Use" error dialog the VisualBasic FileSystem API could raise on
-    // a file another process holds. A file that can't be recycled just returns
-    // a non-zero code (no dialog); the caller reports the skip. Returns 0 on
-    // success.
-    public static int RecycleFile(string path) {
-        SHFILEOPSTRUCT op = new SHFILEOPSTRUCT();
-        op.wFunc = 3; // FO_DELETE
-        op.fFlags = 0x40 | 0x10 | 0x4 | 0x2; // FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
-        op.pFrom = path + "\0\0";
-        return SHFileOperationW(ref op);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    private static extern void SHCreateItemFromParsingName(string path, IntPtr context, ref Guid iid, out IShellItem item);
+
+    public static void Recycle(string path) {
+        Guid iid = typeof(IShellItem).GUID, sourceId = typeof(ITransferSource).GUID;
+        Guid transfer = new Guid("D5E346A1-F753-4932-B403-4574800E2498");
+        IShellItem parent = null, item = null, bin = null, recycled = null;
+        ITransferSource source = null;
+        try {
+            SHCreateItemFromParsingName(Path.GetDirectoryName(path), IntPtr.Zero, ref iid, out parent);
+            SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item);
+            SHCreateItemFromParsingName("shell:RecycleBinFolder", IntPtr.Zero, ref iid, out bin);
+            parent.BindToHandler(IntPtr.Zero, ref transfer, ref sourceId, out source);
+            source.RecycleItem(item, bin, 0, out recycled);
+            if (recycled == null) throw new IOException("Windows did not confirm recycling: " + path);
+        } finally {
+            foreach (object obj in new object[] { recycled, source, bin, item, parent })
+                if (obj != null) Marshal.ReleaseComObject(obj);
+        }
     }
 }
 '@
 }
 
-# Deletes a file to the Recycle Bin without ever risking a blocking native
-# dialog (a modal dialog during an unattended run would hang forever). Two
-# layers keep this safe: the DELETE-access probe below (fails for files held
-# without FILE_SHARE_DELETE -> skip), and the recycle itself running through
-# SHFileOperationW with FOF_NOERRORUI|FOF_SILENT so even a race can never
-# surface the native "File In Use" error dialog. We HOLD the DELETE handle
-# across the recycle call so no other process can grab a conflicting lock in
-# between. Throws if the file is still present afterwards, so callers log the
-# failure rather than a false success.
 function Remove-FileToRecycleBin([string]$Path) {
-    $longPath = ConvertTo-LongPath $Path
-    $invalid = [IntPtr]::new(-1)
-    $h = [RecycleBin]::OpenDeleteHandle($longPath)
-    if ($h -eq [IntPtr]::Zero -or $h -eq $invalid) {
-        throw [System.IO.IOException]::new("File is locked and cannot be recycled: $Path")
-    }
-    try {
-        $rc = [RecycleBin]::RecycleFile($longPath)
-        # SHFileOperationW (shell) does not support \\?\ long paths — error 124. Fall back to
-        # permanent delete via .NET (supports \\?\) which is still better than mis-reporting as locked.
-        if ($rc -eq 124) {
-            try {
-                [System.IO.File]::Delete($longPath)
-                $rc = 0
-            } catch {
-                throw [System.IO.IOException]::new("File could not be deleted (long path fallback failed): $Path : $_")
-            }
-        }
-        if ($rc -ne 0 -or (Test-Path -LiteralPath $longPath)) {
-            throw [System.IO.IOException]::new("File could not be recycled (SHFileOperation error $rc): $Path")
-        }
-    } finally {
-        [void][RecycleBin]::CloseHandle($h)
-    }
+    [TempFileRecycler]::Recycle($Path)
 }
 
 # Target folders resolution (backward-compatible):
@@ -381,7 +312,7 @@ foreach ($target in $validRoots) {
                     Remove-FileToRecycleBin $_.FullName
                     $script:deletedCount++
                 } catch {
-                    Write-Warning "Skipped locked file: $($_.Exception.Message)"
+                    Write-Warning "Skipped file: $($_.Exception.Message)"
                     $script:skippedCount++
                 }
             }

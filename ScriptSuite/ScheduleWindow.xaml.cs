@@ -6,7 +6,7 @@ using ScriptSuite.Services;
 
 namespace ScriptSuite;
 
-public partial class ScheduleWindow : Window
+public partial class ScheduleWindow : WorkspacePage
 {
     private readonly ScriptManifest _manifest;
     private readonly ScheduleStore _scheduleStore;
@@ -110,7 +110,6 @@ public partial class ScheduleWindow : Window
         var (ok, err) = ScheduledTaskService.Unregister(_manifest.Id);
         if (!ok) { ErrorText.Text = err ?? "Failed to remove task"; return; }
         _scheduleStore.Remove(_manifest.Id);
-        DialogResult = true;
         Close();
     }
 
@@ -291,7 +290,7 @@ public partial class ScheduleWindow : Window
         }
 
         var trustStore = new ConfigTrustStore();
-        if (!ConfigReviewDialog.EnsureTrusted(this, _manifest, trustStore))
+        if (!ConfigReviewDialog.EnsureTrusted(Window.GetWindow(this), _manifest, trustStore))
             return;
 
         var existing = _scheduleStore.Get(_manifest.Id);
@@ -338,7 +337,6 @@ public partial class ScheduleWindow : Window
 
         // 3. Task Scheduler registered and verified; update schedules.json atomically
         _scheduleStore.Set(entry);
-        DialogResult = true;
         Close();
     }
 }

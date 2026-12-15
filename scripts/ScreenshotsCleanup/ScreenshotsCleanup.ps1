@@ -273,24 +273,8 @@ foreach ($r in $rawRoots) {
     }
 }
 
-# De-duplicate roots: drop a root that lies inside another listed root
-$sortedRoots = @($normalizedRoots | Sort-Object { $_.Length })
-$filteredRoots = [System.Collections.Generic.List[string]]::new()
-
-foreach ($candidate in $sortedRoots) {
-    $isNested = $false
-    foreach ($existing in $filteredRoots) {
-        if ($candidate.StartsWith($existing + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
-            $candidate.StartsWith($existing + [System.IO.Path]::AltDirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-            $isNested = $true
-            Write-Warning "Dropping nested target folder '$candidate' because it is inside '$existing'"
-            break
-        }
-    }
-    if (-not $isNested) {
-        $filteredRoots.Add($candidate)
-    }
-}
+# Exact-duplicate target folders are deduplicated above. Overlapping parent/child
+# folders are intentionally kept because scanning is non-recursive (-File only).
 
 # R4: explicit warning on wrong-type CutoffDays
 $cutoffDays = 7
@@ -320,7 +304,7 @@ function Write-Log($message) {
 if (-not $DryRun) { Write-Log "ScreenshotsCleanup started" }
 
 $validRoots = [System.Collections.Generic.List[string]]::new()
-foreach ($root in $filteredRoots) {
+foreach ($root in $normalizedRoots) {
     if (Test-Path -LiteralPath $root) {
         $validRoots.Add($root)
     } else {

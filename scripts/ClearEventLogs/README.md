@@ -1,6 +1,6 @@
 # ClearEventLogs
 
-Clears all Windows event logs using `wevtutil`.
+Atomically backs up each enabled, non-empty Windows event log to `.evtx` and clears it in a single `wevtutil cl <LogName> /bu:<BackupPath>` operation so no events are lost between backup and clear.
 
 ## Usage
 

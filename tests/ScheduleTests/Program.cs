@@ -68,6 +68,9 @@ public class Program
             Test22_HistoryWindow_EmptyStateWording(testRoot);
             Test23_CleanupScripts_MultiFolderScanning(testRoot);
             Test24_SettingsFormViewModel_SourceDirsMigration(testRoot);
+            Test25_ClearEventLogs_AtomicBackupAndClear(testRoot);
+            Test26_RestorePoint_InteropAndSelection(testRoot);
+            Test27_ReportScripts_Cleanups(testRoot);
         }
         finally
         {
@@ -1305,6 +1308,44 @@ public class Program
         using (var p = Process.Start(psiScLegacy)!) { p.WaitForExit(); }
         Assert(!File.Exists(legacyScFile), "ScreenshotsCleanup supports legacy single TargetFolder config");
 
+        // 2c. ScreenshotsCleanup nested + duplicate + unlisted folder behavior
+        string scParent = Path.Combine(testRoot, "sc_nested_parent");
+        string scNested = Path.Combine(scParent, "child_shots");
+        string scUnlisted = Path.Combine(scParent, "unlisted_shots");
+        Directory.CreateDirectory(scNested);
+        Directory.CreateDirectory(scUnlisted);
+        string scParentShot = Path.Combine(scParent, "p_shot.png");
+        string scNestedShot = Path.Combine(scNested, "n_shot.png");
+        string scUnlistedShot = Path.Combine(scUnlisted, "u_shot.png");
+        File.WriteAllText(scParentShot, "p"); File.SetLastWriteTime(scParentShot, DateTime.Now.AddDays(-10));
+        File.WriteAllText(scNestedShot, "n"); File.SetLastWriteTime(scNestedShot, DateTime.Now.AddDays(-10));
+        File.WriteAllText(scUnlistedShot, "u"); File.SetLastWriteTime(scUnlistedShot, DateTime.Now.AddDays(-10));
+
+        string scOverlapCfg = Path.Combine(testRoot, "sc_overlap_cfg.json");
+        File.WriteAllText(scOverlapCfg, $"{{\"TargetFolders\": [\"{scParent.Replace("\\", "\\\\")}\", \"{scNested.Replace("\\", "\\\\")}\", \"{scParent.Replace("\\", "\\\\")}\"], \"CutoffDays\": 7, \"LogDir\": \"{scLog.Replace("\\", "\\\\")}\", \"LogFile\": \"CleanupLog.txt\"}}");
+        var psiScOverlapDry = new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -Command \"& '{scScript}' -DryRun -ConfigPath '{scOverlapCfg}' 3>&1 | Out-String -Width 4096\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        string scOverlapDryOut;
+        using (var p = Process.Start(psiScOverlapDry)!) { scOverlapDryOut = p.StandardOutput.ReadToEnd(); p.WaitForExit(); }
+        Assert(scOverlapDryOut.Contains("duplicate", StringComparison.OrdinalIgnoreCase), "ScreenshotsCleanup warns on duplicate target folders");
+        Assert(!scOverlapDryOut.Contains("Dropping nested", StringComparison.OrdinalIgnoreCase), "ScreenshotsCleanup does not drop explicitly listed nested target folders");
+        Assert(scOverlapDryOut.Contains("p_shot.png") && scOverlapDryOut.Contains("n_shot.png"), "ScreenshotsCleanup DryRun covers both parent and explicit nested folder");
+        Assert(!scOverlapDryOut.Contains("u_shot.png"), "ScreenshotsCleanup DryRun leaves unlisted subfolder untouched");
+
+        var psiScOverlapReal = new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -Command \"& '{scScript}' -ConfigPath '{scOverlapCfg}' | Out-String -Width 4096\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        using (var p = Process.Start(psiScOverlapReal)!) { p.WaitForExit(); }
+        Assert(!File.Exists(scParentShot) && !File.Exists(scNestedShot), "ScreenshotsCleanup processes both parent and explicit nested folder in real run");
+        Assert(File.Exists(scUnlistedShot), "ScreenshotsCleanup leaves unlisted subfolder file untouched in real run");
+
         // 3. DownloadsCleanup
         string dcScript = Path.Combine(repoRoot, @"scripts\DownloadsCleanup\DownloadsCleanup.ps1");
         string dc1 = Path.Combine(testRoot, "dc_scan1");
@@ -1340,20 +1381,49 @@ public class Program
         using (var p = Process.Start(psiDcReal)!) { p.WaitForExit(); }
         Assert(!File.Exists(oldZip1) && !File.Exists(oldZip2), "DownloadsCleanup deletes files across all SourceDirs");
 
-        // 3b. DownloadsCleanup overlapping root warning
-        string dcNested = Path.Combine(dc1, "nested_dl");
+        // 3b. DownloadsCleanup nested + duplicate + unlisted folder + self-move guard
+        string dcParent = Path.Combine(testRoot, "dc_nested_parent");
+        string dcNested = Path.Combine(dcParent, "nested_dl");
+        string dcUnlisted = Path.Combine(dcParent, "unlisted_dl");
         Directory.CreateDirectory(dcNested);
+        Directory.CreateDirectory(dcUnlisted);
+        string dcParentZip = Path.Combine(dcParent, "p_bundle.zip");
+        string dcNestedZip = Path.Combine(dcNested, "n_bundle.zip");
+        string dcUnlistedZip = Path.Combine(dcUnlisted, "u_bundle.zip");
+        string dcAlreadyInDest = Path.Combine(dcNested, "already_here.txt");
+        File.WriteAllText(dcParentZip, "pz"); File.SetLastWriteTime(dcParentZip, DateTime.Now.AddDays(-10));
+        File.WriteAllText(dcNestedZip, "nz"); File.SetLastWriteTime(dcNestedZip, DateTime.Now.AddDays(-10));
+        File.WriteAllText(dcUnlistedZip, "uz"); File.SetLastWriteTime(dcUnlistedZip, DateTime.Now.AddDays(-10));
+        File.WriteAllText(dcAlreadyInDest, "txt"); File.SetLastWriteTime(dcAlreadyInDest, DateTime.Now.AddDays(-10));
+
         string dcOverlapCfg = Path.Combine(testRoot, "dc_overlap_cfg.json");
-        File.WriteAllText(dcOverlapCfg, $"{{\"SourceDirs\": [\"{dc1.Replace("\\", "\\\\")}\", \"{dcNested.Replace("\\", "\\\\")}\", \"{dc1.Replace("\\", "\\\\")}\"], \"CutoffDays\": 7, \"LogDir\": \"{dcLog.Replace("\\", "\\\\")}\", \"LogFile\": \"CleanupLog.txt\", \"DeleteExts\": [\".zip\"]}}");
-        var psiDcOverlap = new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -Command \"& '{dcScript}' -ConfigPath '{dcOverlapCfg}' 3>&1 | Out-String -Width 4096\"")
+        string dcOverlapJson = $"{{\"SourceDirs\": [\"{dcParent.Replace("\\", "\\\\")}\", \"{dcNested.Replace("\\", "\\\\")}\", \"{dcParent.Replace("\\", "\\\\")}\"], \"CutoffDays\": 7, \"LogDir\": \"{dcLog.Replace("\\", "\\\\")}\", \"LogFile\": \"CleanupLog.txt\", \"DeleteExts\": [\".zip\"], \"Categories\": {{\"{dcNested.Replace("\\", "\\\\")}\": [\".txt\"]}}}}";
+        File.WriteAllText(dcOverlapCfg, dcOverlapJson);
+
+        var psiDcOverlapDry = new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -Command \"& '{dcScript}' -DryRun -ConfigPath '{dcOverlapCfg}' 3>&1 | Out-String -Width 4096\"")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false
         };
-        string dcOverlapOut;
-        using (var p = Process.Start(psiDcOverlap)!) { dcOverlapOut = p.StandardOutput.ReadToEnd(); p.WaitForExit(); }
-        Assert(dcOverlapOut.Contains("duplicate") || dcOverlapOut.Contains("nested"), "DownloadsCleanup warns on duplicate and nested source folders");
+        string dcOverlapDryOut;
+        using (var p = Process.Start(psiDcOverlapDry)!) { dcOverlapDryOut = p.StandardOutput.ReadToEnd(); p.WaitForExit(); }
+        Assert(dcOverlapDryOut.Contains("duplicate", StringComparison.OrdinalIgnoreCase), "DownloadsCleanup warns on duplicate source folders");
+        Assert(!dcOverlapDryOut.Contains("Dropping nested", StringComparison.OrdinalIgnoreCase), "DownloadsCleanup does not drop explicitly listed nested source folders");
+        Assert(dcOverlapDryOut.Contains("p_bundle.zip") && dcOverlapDryOut.Contains("n_bundle.zip"), "DownloadsCleanup DryRun covers both parent and explicit nested folder");
+        Assert(!dcOverlapDryOut.Contains("u_bundle.zip"), "DownloadsCleanup DryRun leaves unlisted subfolder untouched");
+        Assert(dcOverlapDryOut.Contains("Skip") && dcOverlapDryOut.Contains("already_here.txt") && dcOverlapDryOut.Contains("already in destination folder"), "DownloadsCleanup DryRun skips self-move when file is already in destination folder");
+
+        var psiDcOverlapReal = new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -Command \"& '{dcScript}' -ConfigPath '{dcOverlapCfg}' | Out-String -Width 4096\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        using (var p = Process.Start(psiDcOverlapReal)!) { p.WaitForExit(); }
+        Assert(!File.Exists(dcParentZip) && !File.Exists(dcNestedZip), "DownloadsCleanup processes both parent and explicit nested folder in real run");
+        Assert(File.Exists(dcUnlistedZip), "DownloadsCleanup leaves unlisted subfolder file untouched in real run");
+        Assert(File.Exists(dcAlreadyInDest), "DownloadsCleanup self-move guard leaves file intact in destination folder");
 
         // 3c. DownloadsCleanup legacy SourceDir fallback
         string legacyZip = Path.Combine(dc1, "legacy_bundle.zip");
@@ -1434,5 +1504,302 @@ public class Program
         File.WriteAllText(reviewTcMulti, "{\"TargetFolders\": [\"C:\\\\T1\", \"C:\\\\T2\"], \"CutoffDays\": 7}");
         var (summaryTcMulti, _) = ConfigReviewHelper.GetReviewInfo("TempCleanup", reviewTcMulti);
         Assert(summaryTcMulti.Contains("'C:\\T1', 'C:\\T2'"), $"TempCleanup multi-dir review summary: '{summaryTcMulti}'");
+    }
+
+    private static (int ExitCode, string StdOut, string StdErr) RunPsHarness(string psExe, string scriptPath, string content)
+    {
+        File.WriteAllText(scriptPath, content, new UTF8Encoding(true));
+        var psi = new ProcessStartInfo(psExe, $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        using var p = Process.Start(psi)!;
+        var stderrTask = p.StandardError.ReadToEndAsync();
+        string stdout = p.StandardOutput.ReadToEnd();
+        string stderr = stderrTask.GetAwaiter().GetResult();
+        p.WaitForExit();
+        return (p.ExitCode, stdout, stderr);
+    }
+
+    private static void Test25_ClearEventLogs_AtomicBackupAndClear(string testRoot)
+    {
+        Console.WriteLine("\n--- Test 25: ClearEventLogs Atomic Backup & Clear ---");
+        string repoRoot = FindRepoRoot();
+        string scriptPath = Path.Combine(repoRoot, @"scripts\ClearEventLogs\ClearEventLogs.ps1");
+        string scriptText = File.ReadAllText(scriptPath);
+
+        // 1. Static checks
+        Assert(!scriptText.Contains("wevtutil epl", StringComparison.OrdinalIgnoreCase), "ClearEventLogs.ps1 does not use separate wevtutil epl export");
+        Assert(scriptText.Contains("wevtutil cl", StringComparison.OrdinalIgnoreCase) && scriptText.Contains("/bu:"), "ClearEventLogs.ps1 uses atomic wevtutil cl /bu:");
+
+        // 2. Stubbed live test with spaced BackupDir and -IncludeOnly @('Application')
+        string spacedDir = Path.Combine(testRoot, "Event Log Backups");
+        string cfgSpaced = Path.Combine(testRoot, "cel_spaced.json");
+        File.WriteAllText(cfgSpaced, $"{{\"BackupDir\": \"{spacedDir.Replace("\\", "\\\\")}\", \"CutoffDays\": 0}}");
+        string traceSpaced = Path.Combine(testRoot, "cel_trace_spaced.txt");
+        string harnessSpaced = Path.Combine(testRoot, "cel_harness_spaced.ps1");
+        var (ecSpaced, outSpaced, errSpaced) = RunPsHarness("powershell.exe", harnessSpaced, $@"
+$trace = '{traceSpaced.Replace("'", "''")}'
+function global:Get-WinEvent {{
+    [CmdletBinding()]
+    param([string]$ListLog, [hashtable]$FilterHashtable, [string]$LogName, [int]$MaxEvents)
+    [pscustomobject]@{{ LogName = 'Application'; IsEnabled = $true; RecordCount = 5 }}
+    [pscustomobject]@{{ LogName = 'System'; IsEnabled = $true; RecordCount = 3 }}
+}}
+function global:wevtutil {{
+    $line = ($args -join '|')
+    Add-Content -LiteralPath $trace -Value $line
+    $buArg = $args | Where-Object {{ $_ -like '/bu:*' }} | Select-Object -First 1
+    if ($buArg) {{
+        $buPath = $buArg.Substring(4)
+        Set-Content -LiteralPath $buPath -Value 'EVTX_STUB'
+    }}
+    $global:LASTEXITCODE = 0
+}}
+& '{scriptPath.Replace("'", "''")}' -ConfigPath '{cfgSpaced.Replace("'", "''")}' -IncludeOnly @('Application') | Out-String -Width 4096
+");
+        string[] traceLinesSpaced = File.Exists(traceSpaced) ? File.ReadAllLines(traceSpaced) : Array.Empty<string>();
+        string createdBuPath = "";
+        if (traceLinesSpaced.Length == 1)
+        {
+            var parts = traceLinesSpaced[0].Split('|');
+            if (parts.Length >= 3 && parts[2].StartsWith("/bu:"))
+                createdBuPath = parts[2].Substring(4);
+        }
+        Assert(ecSpaced == 0, $"ClearEventLogs stubbed live run exits 0 (err: {errSpaced})");
+        Assert(traceLinesSpaced.Length == 1 && traceLinesSpaced[0].StartsWith("cl|Application|/bu:"), $"Stub recorded single atomic cl Application /bu:<path> call: '{string.Join(";", traceLinesSpaced)}'");
+        Assert(!string.IsNullOrEmpty(createdBuPath) && createdBuPath.StartsWith(spacedDir, StringComparison.OrdinalIgnoreCase) && File.Exists(createdBuPath), $"Backup file created in spaced BackupDir: '{createdBuPath}'");
+        Assert(outSpaced.Contains("1 cleared, 0 failed"), $"Output summarizes '1 cleared, 0 failed': '{outSpaced.Trim()}'");
+
+        // 3. Stubbed failure test (exit code 5, no file created, single call only)
+        string failDir = Path.Combine(testRoot, "cel_fail_dir");
+        string cfgFail = Path.Combine(testRoot, "cel_fail.json");
+        File.WriteAllText(cfgFail, $"{{\"BackupDir\": \"{failDir.Replace("\\", "\\\\")}\", \"CutoffDays\": 0}}");
+        string traceFail = Path.Combine(testRoot, "cel_trace_fail.txt");
+        string harnessFail = Path.Combine(testRoot, "cel_harness_fail.ps1");
+        var (_, outFail, _) = RunPsHarness("powershell.exe", harnessFail, $@"
+$trace = '{traceFail.Replace("'", "''")}'
+function global:Get-WinEvent {{
+    [CmdletBinding()]
+    param([string]$ListLog, [hashtable]$FilterHashtable, [string]$LogName, [int]$MaxEvents)
+    [pscustomobject]@{{ LogName = 'Application'; IsEnabled = $true; RecordCount = 5 }}
+}}
+function global:wevtutil {{
+    $line = ($args -join '|')
+    Add-Content -LiteralPath $trace -Value $line
+    Write-Output 'Access is denied.'
+    $global:LASTEXITCODE = 5
+}}
+& '{scriptPath.Replace("'", "''")}' -ConfigPath '{cfgFail.Replace("'", "''")}' -IncludeOnly @('Application') | Out-String -Width 4096
+");
+        string[] traceLinesFail = File.Exists(traceFail) ? File.ReadAllLines(traceFail) : Array.Empty<string>();
+        Assert(traceLinesFail.Length == 1, $"Stubbed failure makes only 1 atomic call (no unbacked clear): count={traceLinesFail.Length}");
+        Assert(outFail.Contains("0 cleared, 1 failed"), $"Stubbed failure outputs '0 cleared, 1 failed': '{outFail.Trim()}'");
+
+        // 4. Collision test: pre-existing .evtx in BackupDir causes _1.evtx suffix
+        string colDir = Path.Combine(testRoot, "cel_collision_dir");
+        Directory.CreateDirectory(colDir);
+        string cfgCol = Path.Combine(testRoot, "cel_col.json");
+        File.WriteAllText(cfgCol, $"{{\"BackupDir\": \"{colDir.Replace("\\", "\\\\")}\", \"CutoffDays\": 0}}");
+        string traceCol = Path.Combine(testRoot, "cel_trace_col.txt");
+        string harnessCol = Path.Combine(testRoot, "cel_harness_col.ps1");
+        var (_, outCol, _) = RunPsHarness("powershell.exe", harnessCol, $@"
+$trace = '{traceCol.Replace("'", "''")}'
+$colDir = '{colDir.Replace("'", "''")}'
+$now = Get-Date
+for ($s = -1; $s -le 3; $s++) {{
+    $ts = $now.AddSeconds($s).ToString('yyyyMMdd_HHmmss')
+    Set-Content -LiteralPath (Join-Path $colDir ""Application_$ts.evtx"") -Value 'EXISTING'
+}}
+function global:Get-WinEvent {{
+    [CmdletBinding()]
+    param([string]$ListLog, [hashtable]$FilterHashtable, [string]$LogName, [int]$MaxEvents)
+    [pscustomobject]@{{ LogName = 'Application'; IsEnabled = $true; RecordCount = 5 }}
+}}
+function global:wevtutil {{
+    $line = ($args -join '|')
+    Add-Content -LiteralPath $trace -Value $line
+    $buArg = $args | Where-Object {{ $_ -like '/bu:*' }} | Select-Object -First 1
+    if ($buArg) {{ Set-Content -LiteralPath ($buArg.Substring(4)) -Value 'NEW_EVTX' }}
+    $global:LASTEXITCODE = 0
+}}
+& '{scriptPath.Replace("'", "''")}' -ConfigPath '{cfgCol.Replace("'", "''")}' -IncludeOnly @('Application') | Out-String -Width 4096
+");
+        string traceColText = File.Exists(traceCol) ? File.ReadAllText(traceCol).Trim() : "";
+        Assert(traceColText.EndsWith("_1.evtx", StringComparison.OrdinalIgnoreCase), $"Collision yields unique _1.evtx filename: '{traceColText}'");
+        Assert(outCol.Contains("1 cleared, 0 failed"), $"Collision run still clears 1 log cleanly: '{outCol.Trim()}'");
+
+        // 5. DryRun does not create nonexistent BackupDir
+        string dryDir = Path.Combine(testRoot, "cel_dry_nonexistent");
+        string cfgDry = Path.Combine(testRoot, "cel_dry.json");
+        File.WriteAllText(cfgDry, $"{{\"BackupDir\": \"{dryDir.Replace("\\", "\\\\")}\", \"CutoffDays\": 0}}");
+        string traceDry = Path.Combine(testRoot, "cel_trace_dry.txt");
+        string harnessDry = Path.Combine(testRoot, "cel_harness_dry.ps1");
+        var (ecDry, outDry, _) = RunPsHarness("powershell.exe", harnessDry, $@"
+$trace = '{traceDry.Replace("'", "''")}'
+function global:Get-WinEvent {{
+    [CmdletBinding()]
+    param([string]$ListLog, [hashtable]$FilterHashtable, [string]$LogName, [int]$MaxEvents)
+    [pscustomobject]@{{ LogName = 'Application'; IsEnabled = $true; RecordCount = 5 }}
+}}
+function global:wevtutil {{ Add-Content -LiteralPath $trace -Value ($args -join '|'); $global:LASTEXITCODE = 0 }}
+& '{scriptPath.Replace("'", "''")}' -DryRun -ConfigPath '{cfgDry.Replace("'", "''")}' | Out-String -Width 4096
+");
+        Assert(ecDry == 0 && !Directory.Exists(dryDir), "DryRun does not create nonexistent BackupDir");
+        Assert(!File.Exists(traceDry), "DryRun never invokes wevtutil");
+        Assert(outDry.Contains("atomically backed up", StringComparison.OrdinalIgnoreCase), "DryRun detail mentions atomic backup");
+
+        // 6. File-as-BackupDir exits non-zero before invoking wevtutil
+        string fileAsDir = Path.Combine(testRoot, "cel_file_as_dir.txt");
+        File.WriteAllText(fileAsDir, "not a dir");
+        string cfgFileDir = Path.Combine(testRoot, "cel_filedir.json");
+        File.WriteAllText(cfgFileDir, $"{{\"BackupDir\": \"{fileAsDir.Replace("\\", "\\\\")}\", \"CutoffDays\": 0}}");
+        string traceFileDir = Path.Combine(testRoot, "cel_trace_filedir.txt");
+        string harnessFileDir = Path.Combine(testRoot, "cel_harness_filedir.ps1");
+        var (ecFileDir, _, errFileDir) = RunPsHarness("powershell.exe", harnessFileDir, $@"
+$trace = '{traceFileDir.Replace("'", "''")}'
+function global:Get-WinEvent {{
+    [CmdletBinding()]
+    param([string]$ListLog, [hashtable]$FilterHashtable, [string]$LogName, [int]$MaxEvents)
+    [pscustomobject]@{{ LogName = 'Application'; IsEnabled = $true; RecordCount = 5 }}
+}}
+function global:wevtutil {{ Add-Content -LiteralPath $trace -Value ($args -join '|'); $global:LASTEXITCODE = 0 }}
+& '{scriptPath.Replace("'", "''")}' -ConfigPath '{cfgFileDir.Replace("'", "''")}'
+exit $LASTEXITCODE
+");
+        string errFileDirFlat = System.Text.RegularExpressions.Regex.Replace(errFileDir, @"\r?\n", "");
+        Assert(ecFileDir != 0 && errFileDirFlat.Contains("Failed to create backup folder"), $"File-as-BackupDir exits non-zero before clearing (exit={ecFileDir})");
+        Assert(!File.Exists(traceFileDir), "File-as-BackupDir never invokes wevtutil");
+
+        // 7. Explicitly empty -IncludeOnly @() clears 0 logs with 0 wevtutil calls
+        string emptyIncludeDir = Path.Combine(testRoot, "cel_empty_inc_dir");
+        string cfgEmptyInc = Path.Combine(testRoot, "cel_empty_inc.json");
+        File.WriteAllText(cfgEmptyInc, $"{{\"BackupDir\": \"{emptyIncludeDir.Replace("\\", "\\\\")}\", \"CutoffDays\": 0}}");
+        string traceEmptyInc = Path.Combine(testRoot, "cel_trace_empty_inc.txt");
+        string harnessEmptyInc = Path.Combine(testRoot, "cel_harness_empty_inc.ps1");
+        var (ecEmptyInc, outEmptyInc, _) = RunPsHarness("powershell.exe", harnessEmptyInc, $@"
+$trace = '{traceEmptyInc.Replace("'", "''")}'
+function global:Get-WinEvent {{
+    [CmdletBinding()]
+    param([string]$ListLog, [hashtable]$FilterHashtable, [string]$LogName, [int]$MaxEvents)
+    [pscustomobject]@{{ LogName = 'Application'; IsEnabled = $true; RecordCount = 5 }}
+}}
+function global:wevtutil {{ Add-Content -LiteralPath $trace -Value ($args -join '|'); $global:LASTEXITCODE = 0 }}
+& '{scriptPath.Replace("'", "''")}' -ConfigPath '{cfgEmptyInc.Replace("'", "''")}' -IncludeOnly @() | Out-String -Width 4096
+");
+        Assert(ecEmptyInc == 0 && outEmptyInc.Contains("0 cleared, 0 failed"), $"Explicit empty IncludeOnly outputs '0 cleared, 0 failed': '{outEmptyInc.Trim()}'");
+        Assert(!File.Exists(traceEmptyInc), "Explicit empty IncludeOnly makes 0 wevtutil calls");
+    }
+
+    private static void Test26_RestorePoint_InteropAndSelection(string testRoot)
+    {
+        Console.WriteLine("\n--- Test 26: RestorePoint Struct Layout & Selection Guard ---");
+        string repoRoot = FindRepoRoot();
+        string scriptPath = Path.Combine(repoRoot, @"scripts\RestorePoint\RestorePoint.ps1");
+        string scriptText = File.ReadAllText(scriptPath);
+
+        // 1. Verify SRSvc struct layout (Pack = 1 matching srrestoreptapi.h)
+        int startMarker = scriptText.IndexOf("using System.Runtime.InteropServices;");
+        int endMarker = scriptText.IndexOf("\"@", startMarker);
+        Assert(startMarker > 0 && endMarker > startMarker, "Located SRSvc C# definition in RestorePoint.ps1");
+        string csharpDef = scriptText.Substring(startMarker, endMarker - startMarker);
+
+        string layoutHarness = Path.Combine(testRoot, "rp_layout.ps1");
+        string layoutCode = $@"
+Add-Type -TypeDefinition @'
+{csharpDef}
+'@
+$smSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type]'SRSvc+STATEMGRSTATUS')
+$smOff  = [System.Runtime.InteropServices.Marshal]::OffsetOf([type]'SRSvc+STATEMGRSTATUS', 'llSequenceNumber').ToInt32()
+$rpSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type]'SRSvc+RESTOREPOINTINFO')
+$rpOff  = [System.Runtime.InteropServices.Marshal]::OffsetOf([type]'SRSvc+RESTOREPOINTINFO', 'llSequenceNumber').ToInt32()
+Write-Output ""$smSize,$smOff,$rpSize,$rpOff""
+";
+        var (ec51, out51, err51) = RunPsHarness("powershell.exe", layoutHarness, layoutCode);
+        Assert(ec51 == 0 && out51.Trim() == "12,4,528,8", $"PS 5.1 SRSvc layout matches Pack=1 (12,4,528,8): '{out51.Trim()}' (err: {err51})");
+
+        var (ec7, out7, err7) = RunPsHarness("pwsh", layoutHarness, layoutCode);
+        Assert(ec7 == 0 && out7.Trim() == "12,4,528,8", $"PS 7 SRSvc layout matches Pack=1 (12,4,528,8): '{out7.Trim()}' (err: {err7})");
+
+        // 2. Code check: end.llSequenceNumber comes from beginStatus.llSequenceNumber
+        Assert(scriptText.Contains("end.llSequenceNumber = beginStatus.llSequenceNumber;"), "RestorePoint.ps1 passes beginStatus.llSequenceNumber to END_SYSTEM_CHANGE");
+
+        // 3. DryRun and IncludeOnly skip without calling SRSetRestorePoint
+        string rpCfg = Path.Combine(testRoot, "rp_cfg.json");
+        File.WriteAllText(rpCfg, "{\"Description\": \"Test Restore Point\"}");
+
+        string rpDryHarness = Path.Combine(testRoot, "rp_dry.ps1");
+        var (ecRpDry, outRpDry, _) = RunPsHarness("pwsh", rpDryHarness, $"& '{scriptPath.Replace("'", "''")}' -DryRun -ConfigPath '{rpCfg.Replace("'", "''")}' | Out-String -Width 4096; exit $LASTEXITCODE");
+        Assert(ecRpDry == 0 && outRpDry.Contains("Create") && outRpDry.Contains("Test Restore Point"), "RestorePoint -DryRun emits expected preview item");
+
+        string rpOtherHarness = Path.Combine(testRoot, "rp_other.ps1");
+        var (ecRpOther, outRpOther, _) = RunPsHarness("pwsh", rpOtherHarness, $"& '{scriptPath.Replace("'", "''")}' -ConfigPath '{rpCfg.Replace("'", "''")}' -IncludeOnly @('Other') | Out-String -Width 4096; exit $LASTEXITCODE");
+        Assert(ecRpOther == 0 && outRpOther.Contains("Restore point skipped"), "RestorePoint skips cleanly when IncludeOnly excludes its description");
+
+        string rpEmptyHarness = Path.Combine(testRoot, "rp_empty.ps1");
+        var (ecRpEmpty, outRpEmpty, _) = RunPsHarness("pwsh", rpEmptyHarness, $"& '{scriptPath.Replace("'", "''")}' -ConfigPath '{rpCfg.Replace("'", "''")}' -IncludeOnly @() | Out-String -Width 4096; exit $LASTEXITCODE");
+        Assert(ecRpEmpty == 0 && outRpEmpty.Contains("Restore point skipped"), "RestorePoint skips cleanly when IncludeOnly is explicitly empty");
+    }
+
+    private static void Test27_ReportScripts_Cleanups(string testRoot)
+    {
+        Console.WriteLine("\n--- Test 27: SystemHealthReport & SoftwareInventory Cleanups ---");
+        string repoRoot = FindRepoRoot();
+        string shrScript = Path.Combine(repoRoot, @"scripts\SystemHealthReport\SystemHealthReport.ps1");
+        string swiScript = Path.Combine(repoRoot, @"scripts\SoftwareInventory\SoftwareInventory.ps1");
+
+        // 1. Static checks
+        string shrText = File.ReadAllText(shrScript);
+        int winOsCount = System.Text.RegularExpressions.Regex.Matches(shrText, @"Get-CimInstance\s+Win32_OperatingSystem").Count;
+        int darkCopyCount = System.Text.RegularExpressions.Regex.Matches(shrText, @"Cat_bobber-dark\.png").Count;
+        Assert(winOsCount == 1, $"SystemHealthReport queries Win32_OperatingSystem once (actual: {winOsCount})");
+        Assert(darkCopyCount == 1, $"SystemHealthReport copies Cat_bobber-dark.png once (actual: {darkCopyCount})");
+
+        string swiText = File.ReadAllText(swiScript);
+        Assert(swiText.Contains("$defaultConfig = @{"), "SoftwareInventory defines $defaultConfig explicitly");
+
+        // 2. Live SystemHealthReport run with scratch OutputDir and ErrorWindowHours = 48
+        string shrOutDir = Path.Combine(testRoot, "shr_out");
+        Directory.CreateDirectory(shrOutDir);
+        string defaultShrPath = Path.Combine(repoRoot, @"ScriptSuite\DefaultConfigs\SystemHealthReport.json");
+        var shrNode = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(defaultShrPath))!.AsObject();
+        shrNode["OutputDir"] = shrOutDir;
+        shrNode["OutputFile"] = "HealthTest.html";
+        shrNode["ErrorWindowHours"] = 48;
+        string shrCfg = Path.Combine(testRoot, "shr_cfg.json");
+        File.WriteAllText(shrCfg, shrNode.ToJsonString());
+
+        string shrHarness = Path.Combine(testRoot, "shr_run.ps1");
+        var (ecShr, _, errShr) = RunPsHarness("pwsh", shrHarness, $"& '{shrScript.Replace("'", "''")}' -ConfigPath '{shrCfg.Replace("'", "''")}'; exit $LASTEXITCODE");
+        string htmlPath = Path.Combine(shrOutDir, "HealthTest.html");
+        string darkCatPath = Path.Combine(shrOutDir, "cat_bobber-dark.png");
+        string lightCatPath = Path.Combine(shrOutDir, "cat_bobber-light.png");
+        Assert(ecShr == 0, $"SystemHealthReport live run exits 0 (err: {errShr})");
+        Assert(File.Exists(htmlPath), "SystemHealthReport writes HTML output file");
+        Assert(File.Exists(darkCatPath) && File.Exists(lightCatPath), "SystemHealthReport copies both mascot PNGs");
+        if (File.Exists(htmlPath))
+        {
+            string html = File.ReadAllText(htmlPath);
+            Assert(html.Contains("last 48h"), "SystemHealthReport HTML reflects configured ErrorWindowHours (48h)");
+        }
+
+        // 3. Live SoftwareInventory run + refusal to overwrite non-.txt file
+        string swiOutFile = Path.Combine(testRoot, "swi_out", "InventoryTest.txt");
+        string swiCfg = Path.Combine(testRoot, "swi_cfg.json");
+        File.WriteAllText(swiCfg, $"{{\"OutputFile\": \"{swiOutFile.Replace("\\", "\\\\")}\"}}");
+        string swiHarness = Path.Combine(testRoot, "swi_run.ps1");
+        var (ecSwi, _, errSwi) = RunPsHarness("pwsh", swiHarness, $"& '{swiScript.Replace("'", "''")}' -ConfigPath '{swiCfg.Replace("'", "''")}'; exit $LASTEXITCODE");
+        Assert(ecSwi == 0 && File.Exists(swiOutFile) && new FileInfo(swiOutFile).Length > 0, $"SoftwareInventory writes non-empty report (exit={ecSwi}, err: {errSwi})");
+
+        string badExtFile = Path.Combine(testRoot, "existing.log");
+        File.WriteAllText(badExtFile, "keep me");
+        string swiBadCfg = Path.Combine(testRoot, "swi_bad_cfg.json");
+        File.WriteAllText(swiBadCfg, $"{{\"OutputFile\": \"{badExtFile.Replace("\\", "\\\\")}\"}}");
+        string swiBadHarness = Path.Combine(testRoot, "swi_bad_run.ps1");
+        var (ecSwiBad, _, _) = RunPsHarness("pwsh", swiBadHarness, $"& '{swiScript.Replace("'", "''")}' -ConfigPath '{swiBadCfg.Replace("'", "''")}'; exit $LASTEXITCODE");
+        Assert(ecSwiBad != 0 && File.ReadAllText(badExtFile) == "keep me", $"SoftwareInventory refuses to overwrite existing .log file (exit={ecSwiBad})");
     }
 }

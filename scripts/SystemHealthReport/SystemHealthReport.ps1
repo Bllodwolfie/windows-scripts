@@ -79,14 +79,16 @@ $Config = @{
 
 if (Test-Path -LiteralPath $ConfigPath) {
     try {
-        $loaded = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
-        if ($null -ne $loaded) { $Config = $loaded } else { throw "empty config" }
+        $raw = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop
+        if ($null -eq $raw -or $raw.Trim() -eq "") {
+            Write-Warning "SystemHealthReport config is empty at $ConfigPath — using defaults (OutputDir=$($Config.OutputDir), OutputFile=$($Config.OutputFile))."
+        } else {
+            $loaded = $raw | ConvertFrom-Json -ErrorAction Stop
+            if ($null -ne $loaded) { $Config = $loaded }
+            else { Write-Warning "SystemHealthReport config is corrupt or unreadable at $ConfigPath — using defaults (OutputDir=$($Config.OutputDir), OutputFile=$($Config.OutputFile)). Check or reset the config via Settings." }
+        }
     } catch {
         Write-Warning "SystemHealthReport config is corrupt or unreadable at $ConfigPath — using defaults (OutputDir=$($Config.OutputDir), OutputFile=$($Config.OutputFile)). Check or reset the config via Settings."
-    }
-    $raw = (Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction SilentlyContinue)
-    if ($null -ne $raw -and $raw.Trim() -eq "") {
-        Write-Warning "SystemHealthReport config is empty at $ConfigPath — using defaults (OutputDir=$($Config.OutputDir), OutputFile=$($Config.OutputFile))."
     }
 }
 
@@ -299,8 +301,6 @@ $isLight = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVers
 # Mascot images live in a shared "assets" folder two levels up from the script;
 # fall back to Downloads if that folder isn't found (e.g. script run standalone)
 $assetDir = if (Test-Path "$PSScriptRoot\..\..\assets") { "$PSScriptRoot\..\..\assets" } else { "$env:USERPROFILE\Downloads" }
-Copy-Item -LiteralPath "$assetDir\Cat_bobber-dark.png" -Destination "$outputDir\$($Config.CatImageDark)" -Force -ErrorAction SilentlyContinue
-Copy-Item -LiteralPath "$assetDir\Cat_bobber-light.png" -Destination "$outputDir\$($Config.CatImageLight)" -Force -ErrorAction SilentlyContinue
 
 $themeName = if ($isLight) { "Latte" } else { "Mocha" }
 
@@ -308,7 +308,6 @@ $themeName = if ($isLight) { "Latte" } else { "Mocha" }
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
 $cpu = Get-CimInstance Win32_Processor
-$mem = Get-CimInstance Win32_OperatingSystem                       # Reused for memory figures (same class as $os)
 $disks = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"   # DriveType=3 = fixed local disks only
 $net = Get-CimInstance Win32_NetworkAdapterConfiguration | Where-Object { $_.IPEnabled }
 $gpuObjs = Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -notlike 'ROOT\*' }
@@ -342,8 +341,8 @@ try {
 } catch {}
 
 # Note: TotalVisibleMemorySize/FreePhysicalMemory are reported in KB, so /1MB converts to GB
-$totalMem = [math]::Round($mem.TotalVisibleMemorySize / 1MB, 1)
-$freeMem = [math]::Round($mem.FreePhysicalMemory / 1MB, 1)
+$totalMem = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
+$freeMem = [math]::Round($os.FreePhysicalMemory / 1MB, 1)
 $usedMem = [math]::Round($totalMem - $freeMem, 1)
 $memPct = if ($totalMem -gt 0) { [math]::Round($usedMem / $totalMem * 100, 0) } else { 0 }
 
@@ -354,9 +353,23 @@ function Get-RiskColor($pct) {
     else { return "var(--red)" }
 }
 
-$sections = @()
-
 # Summary cards
+$bootSub = if ($bootTime) {
+    [System.Net.WebUtility]::HtmlEncode($bootTime.ToString('MMM dd, HH:mm', [System.Globalization.CultureInfo]::InvariantCulture))
+} else {
+    'Unknown'
+}
+$installDateText = if ($os.InstallDate) {
+    [System.Net.WebUtility]::HtmlEncode($os.InstallDate.ToString('yyyy-MM-dd HH:mm'))
+} else {
+    'Unknown'
+}
+$lastBootText = if ($bootTime) {
+    [System.Net.WebUtility]::HtmlEncode($bootTime.ToString('yyyy-MM-dd HH:mm:ss'))
+} else {
+    'Unknown'
+}
+
 $summaryCards = @"
         <div class="summary">
             <div class="card" style="border-left: 4px solid var(--mauve);">
@@ -367,7 +380,7 @@ $summaryCards = @"
             <div class="card" style="border-left: 4px solid var(--blue);">
                 <span class="card-label">Uptime</span>
                 <span class="card-value">$($uptime.Days)d $($uptime.Hours)h</span>
-                <span class="card-sub">since $([System.Net.WebUtility]::HtmlEncode($bootTime.ToString('MMM dd, HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)))</span>
+                <span class="card-sub">since $bootSub</span>
             </div>
             <div class="card" style="border-left: 4px solid var(--peach);">
                 <span class="card-label">CPU</span>
@@ -381,19 +394,24 @@ $summaryCards = @"
             </div>
 "@
 
-$diskIdx = 0
+$diskRows = ""
 foreach ($d in $disks) {
     $total = [math]::Round($d.Size / 1GB, 1)
     $free = [math]::Round($d.FreeSpace / 1GB, 1)
     $used = [math]::Round($total - $free, 1)
     $pct = if ($total -gt 0) { [math]::Round($used / $total * 100, 0) } else { 0 }
     $label = if ($d.VolumeName) { $d.VolumeName } else { "Local Disk" }
+    $diskTitle = "$([System.Net.WebUtility]::HtmlEncode($label)) ($([System.Net.WebUtility]::HtmlEncode($d.DeviceID)))"
+    $riskColor = Get-RiskColor $pct
     $summaryCards += @"
-            <div class="card" style="border-left: 4px solid $(Get-RiskColor $pct);">
-                <span class="card-label">$([System.Net.WebUtility]::HtmlEncode($label)) ($([System.Net.WebUtility]::HtmlEncode($d.DeviceID)))</span>
+            <div class="card" style="border-left: 4px solid $riskColor;">
+                <span class="card-label">$diskTitle</span>
                 <span class="card-value">$used / $total GB</span>
-                <div class="bar"><div class="bar-fill" style="width:${pct}%;background:$(Get-RiskColor $pct);"></div></div>
+                <div class="bar"><div class="bar-fill" style="width:${pct}%;background:$riskColor;"></div></div>
             </div>
+"@
+    $diskRows += @"
+            <tr><td class="key">$diskTitle</td><td><div class="bar" style="max-width:300px"><div class="bar-fill" style="width:${pct}%;background:$riskColor;"></div></div> $used / $total GB ($pct%)</td></tr>
 "@
 }
 $summaryCards += "        </div>"
@@ -404,8 +422,8 @@ $sysRows = @"
             <tr><td class="key">OS</td><td>$([System.Net.WebUtility]::HtmlEncode($os.Caption))</td></tr>
             <tr><td class="key">Version</td><td>$([System.Net.WebUtility]::HtmlEncode($os.Version)) (Build $([System.Net.WebUtility]::HtmlEncode($os.BuildNumber)))</td></tr>
             <tr><td class="key">Architecture</td><td>$([System.Net.WebUtility]::HtmlEncode($os.OSArchitecture))</td></tr>
-            <tr><td class="key">Install Date</td><td>$([System.Net.WebUtility]::HtmlEncode($os.InstallDate.ToString('yyyy-MM-dd HH:mm')))</td></tr>
-            <tr><td class="key">Last Boot</td><td>$([System.Net.WebUtility]::HtmlEncode($bootTime.ToString('yyyy-MM-dd HH:mm:ss')))</td></tr>
+            <tr><td class="key">Install Date</td><td>$installDateText</td></tr>
+            <tr><td class="key">Last Boot</td><td>$lastBootText</td></tr>
             <tr><td class="key">Uptime</td><td>$($uptime.Days) days, $($uptime.Hours) hours, $($uptime.Minutes) minutes</td></tr>
             <tr><td class="key">Manufacturer</td><td>$([System.Net.WebUtility]::HtmlEncode($cs.Manufacturer))</td></tr>
             <tr><td class="key">Model</td><td>$([System.Net.WebUtility]::HtmlEncode($cs.Model))</td></tr>
@@ -418,19 +436,6 @@ $memRows = @"
             <tr><td class="key">Free</td><td>$freeMem GB</td></tr>
             <tr><td class="key">Usage</td><td><div class="bar" style="max-width:300px"><div class="bar-fill" style="width:${memPct}%;background:$(Get-RiskColor $memPct);"></div></div> $memPct%</td></tr>
 "@
-
-# Section: Disks
-$diskRows = ""
-foreach ($d in $disks) {
-    $total = [math]::Round($d.Size / 1GB, 1)
-    $free = [math]::Round($d.FreeSpace / 1GB, 1)
-    $used = [math]::Round($total - $free, 1)
-    $pct = if ($total -gt 0) { [math]::Round($used / $total * 100, 0) } else { 0 }
-    $label = if ($d.VolumeName) { $d.VolumeName } else { "Local Disk" }
-    $diskRows += @"
-            <tr><td class="key">$([System.Net.WebUtility]::HtmlEncode($label)) ($([System.Net.WebUtility]::HtmlEncode($d.DeviceID)))</td><td><div class="bar" style="max-width:300px"><div class="bar-fill" style="width:${pct}%;background:$(Get-RiskColor $pct);"></div></div> $used / $total GB ($pct%)</td></tr>
-"@
-}
 
 # Section: Network
 $netRows = ""
@@ -483,7 +488,7 @@ if ($errors) {
 "@
     }
 } else {
-    $errRows = '<tr><td colspan="4" style="text-align:center;color:var(--subtext0);">No critical errors in the last 24 hours</td></tr>'
+    $errRows = "<tr><td colspan=""4"" style=""text-align:center;color:var(--subtext0);"">No critical errors in the last $($Config.ErrorWindowHours) hours</td></tr>"
 }
 
 # Section: Windows Update
@@ -811,7 +816,7 @@ if ($gpuRows) {
 [void]$html.AppendLine('</div>')
 [void]$html.AppendLine('')
 [void]$html.AppendLine('<div class="fade-section">')
-[void]$html.AppendLine('<h2 id="errors"><span class="accent">&#9670;</span> Recent Errors (last 24h)</h2>')
+[void]$html.AppendLine("<h2 id=""errors""><span class=""accent"">&#9670;</span> Recent Errors (last $($Config.ErrorWindowHours)h)</h2>")
 [void]$html.AppendLine('<table><thead><tr><th>Level</th><th>Time</th><th>Source</th><th>Message</th></tr></thead><tbody>')
 [void]$html.AppendLine($errRows)
 [void]$html.AppendLine('</tbody></table>')

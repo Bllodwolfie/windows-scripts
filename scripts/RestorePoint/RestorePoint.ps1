@@ -44,7 +44,7 @@ if ($DryRun) {
 
 # Milestone 8: the preview is a single "Create" item; if the user unchecked it,
 # the IncludeOnly list won't contain this description, so do nothing.
-if ($IncludeOnly.Count -gt 0 -and $IncludeOnly -notcontains $Config.Description) {
+if ($PSBoundParameters.ContainsKey('IncludeOnly') -and $IncludeOnly -notcontains $Config.Description) {
     Write-Host "Restore point skipped: '$($Config.Description)' was not selected."
     exit
 }
@@ -57,13 +57,14 @@ if (-not $shadow) {
 # Native API used to create restore points (same call Checkpoint-Computer makes).
 # The whole call is encapsulated in compiled C# so the struct marshaling is done
 # by the runtime (passing a PowerShell-constructed struct by ref garbles the
-# ByValTStr description field).
+# ByValTStr description field). Structs use Pack = 1 to match srrestoreptapi.h.
+if (-not ('SRSvc' -as [type])) {
 Add-Type -TypeDefinition @"
 using System.Runtime.InteropServices;
 public static class SRSvc
 {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct RESTOREPOINTINFO
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 1)]
+    public struct RESTOREPOINTINFO
     {
         public int dwEventType;
         public int dwRestorePtType;
@@ -71,34 +72,52 @@ public static class SRSvc
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
         public string szDescription;
     }
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct STATEMGRSTATUS
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    public struct STATEMGRSTATUS
     {
         public int nStatus;
         public long llSequenceNumber;
     }
-    [DllImport("Srclient.dll", CharSet = CharSet.Unicode)]
+    [DllImport("Srclient.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SRSetRestorePoint(ref RESTOREPOINTINFO pRestorePtSpec, out STATEMGRSTATUS pSMgrStatus);
 
-    // Returns 0 on success, else the status code from SRSetRestorePoint.
+    // Returns 0 on success, else the status or Win32 error code from SRSetRestorePoint.
     public static int CreateRestorePoint(string description)
     {
         var begin = new RESTOREPOINTINFO();
         begin.dwEventType = 100;   // BEGIN_SYSTEM_CHANGE
         begin.dwRestorePtType = 0; // APPLICATION_INSTALL (Checkpoint-Computer's default)
-        begin.szDescription = description;
-        var status = new STATEMGRSTATUS();
-        if (!SRSetRestorePoint(ref begin, out status)) return status.nStatus;
+        begin.llSequenceNumber = 0;
+        begin.szDescription = description ?? string.Empty;
+        STATEMGRSTATUS beginStatus;
+        bool beginOk = SRSetRestorePoint(ref begin, out beginStatus);
+        if (!beginOk || beginStatus.nStatus != 0)
+        {
+            return beginStatus.nStatus != 0
+                ? beginStatus.nStatus
+                : (Marshal.GetLastWin32Error() != 0 ? Marshal.GetLastWin32Error() : -1);
+        }
+
         var end = new RESTOREPOINTINFO();
         end.dwEventType = 101;     // END_SYSTEM_CHANGE
         end.dwRestorePtType = 0;
-        end.llSequenceNumber = begin.llSequenceNumber;
-        end.szDescription = description;
-        SRSetRestorePoint(ref end, out status);
-        return status.nStatus;
+        end.llSequenceNumber = beginStatus.llSequenceNumber;
+        end.szDescription = string.Empty;
+        STATEMGRSTATUS endStatus;
+        bool endOk = SRSetRestorePoint(ref end, out endStatus);
+        if (!endOk || endStatus.nStatus != 0)
+        {
+            return endStatus.nStatus != 0
+                ? endStatus.nStatus
+                : (Marshal.GetLastWin32Error() != 0 ? Marshal.GetLastWin32Error() : -1);
+        }
+
+        return 0;
     }
 }
 "@
+}
 
 $before = @(Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction SilentlyContinue | Where-Object { $_.Description -eq $Config.Description } | Select-Object -ExpandProperty SequenceNumber)
 

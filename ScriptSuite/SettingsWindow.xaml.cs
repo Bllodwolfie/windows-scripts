@@ -10,7 +10,7 @@ namespace ScriptSuite;
 /// <summary>Schema-driven settings screen for one script. Hosts the reusable
 /// SettingsForm control; flushes any in-flight text edits when the window
 /// closes so nothing typed is ever lost.</summary>
-public partial class SettingsWindow : Window
+public partial class SettingsWindow : WorkspacePage
 {
     private readonly SettingsFormViewModel _form;
     private readonly DownloadsAdvancedRulesViewModel? _advancedRules;
@@ -18,7 +18,6 @@ public partial class SettingsWindow : Window
     public SettingsWindow(ScriptManifest manifest, ScriptConfigService config)
     {
         InitializeComponent();
-        Title = "Settings — " + manifest.DisplayName;
         ScriptNameText.Text = manifest.DisplayName;
         ScriptDescriptionText.Text = manifest.Description;
 
@@ -60,11 +59,7 @@ public partial class SettingsWindow : Window
         _ => ""
     };
 
-    protected override void OnClosing(CancelEventArgs e)
-    {
-        _form.FlushPending();
-        base.OnClosing(e);
-    }
+    internal override void FlushEdits() => _form.FlushPending();
 
     protected override void OnKeyDown(KeyEventArgs e)
     {

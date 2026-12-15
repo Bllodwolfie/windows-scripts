@@ -7,25 +7,23 @@ using ScriptSuite.ViewModels;
 
 namespace ScriptSuite;
 
-public partial class ScheduledTasksWindow : Window
+public partial class ScheduledTasksWindow : WorkspacePage
 {
     private readonly ManifestCatalog _catalog;
     private readonly ScheduleStore _schedules;
     private readonly RunHistoryStore _history;
-    private readonly RiskConsentStore _riskStore;
+    internal event Action<ScriptManifest>? ConfigureRequested;
     private readonly ObservableCollection<ScheduledTaskRowViewModel> _tasks = new();
 
     public ScheduledTasksWindow(
         ManifestCatalog catalog,
         ScheduleStore schedules,
-        RunHistoryStore history,
-        RiskConsentStore riskStore)
+        RunHistoryStore history)
     {
         InitializeComponent();
         _catalog = catalog;
         _schedules = schedules;
         _history = history;
-        _riskStore = riskStore;
         TasksList.ItemsSource = _tasks;
         Loaded += (_, _) => Refresh();
     }
@@ -82,11 +80,7 @@ public partial class ScheduledTasksWindow : Window
     {
         if (sender is FrameworkElement fe && fe.Tag is ScheduledTaskRowViewModel row)
         {
-            var dlg = new ScheduleWindow(row.Manifest, _schedules, _riskStore, _catalog) { Owner = this };
-            if (dlg.ShowDialog() == true)
-            {
-                Refresh();
-            }
+            ConfigureRequested?.Invoke(row.Manifest);
         }
     }
 

@@ -101,21 +101,21 @@ public partial class App : Application
         // finished or skipped. See FirstRunWizardWindow's class doc.
         if (!WizardStateStore.IsCompleted())
         {
-            var wizard = new FirstRunWizardWindow(catalog.All, configService) { Owner = window };
-            wizard.ShowDialog();
+            window.OpenSetup(() => OfferResumeIfJournalPresent(window, catalog, historyStore));
+            return;
         }
 
         // Milestone 9: a leftover journal means a previous run was killed
         // mid-execution. Offer to resume it with a preview of just the items
         // still left to process; discarding deletes the journal.
-        OfferResumeIfJournalPresent(window, catalog, executor, historyStore);
+        OfferResumeIfJournalPresent(window, catalog, historyStore);
     }
 
     /// <summary>If a crash-recovery journal exists, ask the user whether to
     /// resume the interrupted run or discard it. Resume opens the run window in
     /// resume mode; Discard (or closing the dialog) removes the journal.</summary>
     private static void OfferResumeIfJournalPresent(MainWindow owner, ManifestCatalog catalog,
-        ScriptExecutor executor, RunHistoryStore historyStore)
+        RunHistoryStore historyStore)
     {
         var journal = RunJournal.Load();
         if (journal is null || string.IsNullOrEmpty(journal.ScriptId))
@@ -126,8 +126,7 @@ public partial class App : Application
             journal.StartedAt.ToString("yyyy-MM-dd HH:mm:ss")) { Owner = owner };
         if (prompt.ShowDialog() == true && prompt.ResumeRequested && manifest is not null)
         {
-            var resumeWindow = new ScriptRunWindow(manifest, executor, historyStore, journal) { Owner = owner };
-            resumeWindow.ShowDialog();
+            owner.OpenScriptRun(manifest, journal);
         }
         else
         {
