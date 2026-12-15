@@ -2,7 +2,7 @@
 
 All notable changes to ScriptSuite are documented in this file.
 
-## [Unreleased]
+## [4.1.0] - 2026-12-15
 
 ### Fixed
 - Recycle Bin previews identify individual recycled files and recheck their deletion time at confirmation. Skipped entries cannot be selected, and an explicitly empty selection does nothing.
